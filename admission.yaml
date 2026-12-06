@@ -163,6 +163,8 @@ policy_data:
 floor:
   # Each pair is reviewed before Fleet may register a workload on that PodVM.
   podvm_selections:
+  - profile: 2vcpu-8g
+    version: "0.3.21"
   - profile: h100-pcie-1-96g
     version: "0.3.21"
   - profile: b200-hgx-8-768g
@@ -172,6 +174,7 @@ floor:
   pause_image: mcr.microsoft.com/oss/kubernetes/pause:3.6
   image_repositories:
   - docker.io/vllm/vllm-openai
+  - ghcr.io/prem-research/cvm-router
   - ghcr.io/prem-research/reticle
   - ghcr.io/prem-research/vllm-patches
   privileged_containers:
