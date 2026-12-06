@@ -412,6 +412,20 @@ class RealEvaluatorTests(unittest.TestCase):
             self.assertTrue(all(step["error"] is None for step in scenario["steps"]), scenario["name"])
         self.assertGreater(sum(len(s["steps"]) for s in report["scenarios"]), 200)
 
+    def test_cpu_policy_denies_injected_gpus(self):
+        def remove_gpu_devices(pd):
+            for container in pd["containers"]:
+                container["devices"] = []
+
+        raw = with_policy_data(remove_gpu_devices)
+        report = a.admit(raw, QWEN_ID, CONFIG, self.evaluator)
+        denied = [step for scenario in report["scenarios"] for step in scenario["steps"]
+                  if step["label"] == "pause: unexpected gpu"]
+        self.assertEqual(len(denied), 2)
+        for step in denied:
+            self.assertIs(step["expected"], False)
+            self.assertIs(step["allowed"], False)
+
     def test_examples_are_admitted(self):
         manifest = t.validate(t.ROOT / "examples")
         for profile in manifest["profiles"]:

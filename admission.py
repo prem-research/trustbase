@@ -675,10 +675,12 @@ def mutations(request, policy_container, pd, config):
         variant("gpu with other device type", lambda r: (r["devices"].clear(),
                                                          r["devices"].append(dict(vfio_device(0), type_="vfio-pci"))))
     else:
-        # The fleet rules let the sandbox and containers advertising VISIBLE_CDI_DEVICES receive a GPU
-        # without a policy device entry; everything else must be refused.
-        manual = is_sandbox or any(re.match(r"^VISIBLE_CDI_DEVICES=(.*:)?nvidia\.com/gpu=", var)
-                                   for var in request["OCI"]["Process"]["Env"])
+        # The sandbox and containers advertising VISIBLE_CDI_DEVICES can receive
+        # a GPU without their own policy device entry if the pod declares a GPU.
+        declared = sum(d["container_path"] == vfio_path for c in pd["containers"] for d in c.get("devices", []))
+        manual = declared > 0 and (
+            is_sandbox or any(re.match(r"^VISIBLE_CDI_DEVICES=(.*:)?nvidia\.com/gpu=", var)
+                              for var in request["OCI"]["Process"]["Env"]))
         variant("gpu via manual rule" if manual else "unexpected gpu",
                 lambda r: r["devices"].append(vfio_device(0)), expected=manual)
         if manual and not is_sandbox:
@@ -686,7 +688,6 @@ def mutations(request, policy_container, pd, config):
                 r["devices"].append(vfio_device(0)),
                 r["OCI"]["Process"].update(Env=[v for v in r["OCI"]["Process"]["Env"]
                                                 if not v.startswith("VISIBLE_CDI_DEVICES=")])))
-        declared = sum(d["container_path"] == vfio_path for c in pd["containers"] for d in c.get("devices", []))
         variant("more gpus than the pod declares",
                 lambda r: r["devices"].extend(vfio_device(n) for n in range(declared + 1)))
     return result
