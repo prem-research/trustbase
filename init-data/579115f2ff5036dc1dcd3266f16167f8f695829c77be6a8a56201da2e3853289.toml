@@ -2079,7 +2079,7 @@ policy_data := {
             "qwen4-35b-a3b",
             "--trust-remote-code",
             "--max-model-len",
-            "8192",
+            "1048576",
             "--max-num-seqs",
             "128",
             "--max-num-batched-tokens",
