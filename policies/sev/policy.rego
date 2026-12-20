@@ -29,9 +29,14 @@ tcb_minimum := {
 default allow := false
 
 allow if {
+	allow_at_vmpl(1)
+}
+
+# Direct SNP attestation uses VMPL 1; Azure checks its paravisor at VMPL 0.
+allow_at_vmpl(expected_vmpl) if {
 	data.measurements.schema_version == 1
 	initdata_not_revoked
-	input.claims.vmpl == 1
+	input.claims.vmpl == expected_vmpl
 	tcb_ok
 	input.claims.policy.debug_allowed == false
 	input.claims.policy.migrate_ma_allowed == false

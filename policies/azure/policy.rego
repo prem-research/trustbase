@@ -1,6 +1,9 @@
+# Reticle supplies {manifest: PodManifest, claims: AzureClaims}.
 package azure
 
 import rego.v1
+
+claims := input.claims
 
 default allow := false
 
@@ -32,33 +35,35 @@ expected_pcr_ids := {
 }
 
 pcr_bank_ok if {
-	is_object(input.pcr_bank)
-	is_object(input.pcr_bank.pcr_list)
-	count(input.pcr_bank.pcr_list) == 24
-	count([id | expected_pcr_ids[id]; not input.pcr_bank.pcr_list[id]]) == 0
-	count([id | pcr := input.pcr_bank.pcr_list[id]; not is_hex(pcr.digest, 64)]) == 0
+	is_object(claims.pcr_bank)
+	pcr_list := claims.pcr_bank.pcr_list
+	is_object(pcr_list)
+	count(pcr_list) == 24
+	count([id | expected_pcr_ids[id]; not pcr_list[id]]) == 0
+	count([id | pcr := pcr_list[id]; not is_hex(pcr.digest, 64)]) == 0
 }
 
 tpm_evidence_ok if {
-	byte_array(input.tpm_evidence.qualified_signer)
-	is_hex(input.tpm_evidence.extra_data, 64)
+	evidence := claims.tpm_evidence
+	byte_array(evidence.qualified_signer)
+	is_hex(evidence.extra_data, 64)
 
-	input.tpm_evidence.clock_info.safe == true
-	is_number(input.tpm_evidence.clock_info.clock)
-	input.tpm_evidence.clock_info.clock >= 0
-	is_number(input.tpm_evidence.clock_info.reset_count)
-	input.tpm_evidence.clock_info.reset_count >= 0
-	is_number(input.tpm_evidence.clock_info.restart_count)
-	input.tpm_evidence.clock_info.restart_count >= 0
+	evidence.clock_info.safe == true
+	is_number(evidence.clock_info.clock)
+	evidence.clock_info.clock >= 0
+	is_number(evidence.clock_info.reset_count)
+	evidence.clock_info.reset_count >= 0
+	is_number(evidence.clock_info.restart_count)
+	evidence.clock_info.restart_count >= 0
 
-	is_number(input.tpm_evidence.firmware_version)
+	is_number(evidence.firmware_version)
 }
 
 runtime_claims_ok if {
-	count(input.runtime_claims.keys) >= 1
-	count([i | key := input.runtime_claims.keys[i]; not valid_jwk(key)]) == 0
+	count(claims.runtime_claims.keys) >= 1
+	count([i | key := claims.runtime_claims.keys[i]; not valid_jwk(key)]) == 0
 	vm_config_ok
-	is_hex(input.runtime_claims["user-data"], 128)
+	is_hex(claims.runtime_claims["user-data"], 128)
 }
 
 valid_jwk(key) if {
@@ -74,7 +79,7 @@ valid_jwk(key) if {
 }
 
 vm_config_ok if {
-	cfg := input.runtime_claims["vm-configuration"]
+	cfg := claims.runtime_claims["vm-configuration"]
 
 	cfg["secure-boot"] == true
 	cfg["tpm-enabled"] == true
@@ -86,14 +91,16 @@ vm_config_ok if {
 	cfg.vmUniqueId != ""
 }
 
+hardware_input := {"manifest": input.manifest, "claims": claims.hardware_claims.report}
+
 hardware_claims_ok if {
-	input.hardware_claims.type == "Sev"
-	is_object(input.hardware_claims.report)
-	data.sev.allow with input as input.hardware_claims.report
+	claims.hardware_claims.type == "Sev"
+	is_object(hardware_input.claims)
+	data.sev.allow_at_vmpl(0) with input as hardware_input
 }
 
 hardware_claims_ok if {
-	input.hardware_claims.type == "Tdx"
-	is_object(input.hardware_claims.report)
-	data.tdx.allow with input as input.hardware_claims.report
+	claims.hardware_claims.type == "Tdx"
+	is_object(hardware_input.claims)
+	data.tdx.allow with input as hardware_input
 }
