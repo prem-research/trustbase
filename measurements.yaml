@@ -11,7 +11,7 @@ profiles:
     profile: h100-pcie-1-96g
     version: 0.3.21
 - id: dsv41-flash-b200-hgx-8-768g
-  initdata: init-data/de37af9374e3e579fe5d8cd82f5176cd2a2ff5ec86193b2d9425d9466d06b943.toml
+  initdata: init-data/4b0a6c194b6653415617fea20220e7ec1dd9f265b08a57796cf0ea6da5520e58.toml
   podvm:
     profile: b200-hgx-8-768g
     version: 0.3.21
