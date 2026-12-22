@@ -2400,7 +2400,7 @@ policy_data := {
           "io.katacontainers.pkg.oci.container_type": "pod_container",
           "io.kubernetes.cri.container-name": "vllm",
           "io.kubernetes.cri.container-type": "container",
-          "io.kubernetes.cri.image-name": "ghcr.io/prem-research/vllm-patches:0.28.0-cu129-ubuntu2404-cc-4ca684d3a4d2e0ab601071f5fe55ff5c123c0a91fd6d15d7607d87114814c27f@sha256:581209e221cf9078ce8af1a088ca503e24e321276b58bc270022c5b7b641b65a",
+          "io.kubernetes.cri.image-name": "ghcr.io/prem-research/vllm-patches:0.28.0-cc-2c85e5c4876c30d342450c3201e9fb4048ba7e8c101086af45410280334c758e@sha256:6e49d98c0e8ed148fa49de2373a89776f3bf0ebb12c0e941c7e3af0bed0f6b54",
           "io.kubernetes.cri.sandbox-id": "^[a-z0-9]{64}$",
           "io.kubernetes.cri.sandbox-name": "^vllm-blz-1-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
           "io.kubernetes.cri.sandbox-namespace": "coco-poc",
@@ -2952,6 +2952,19 @@ policy_data := {
     "info": "3a275512f4c7be6435066402dbbd15c3b321b8d0785539cc058d339e58b16de1_99285680128_3aa5ee65-f312-5449-beb2-c2f665e5935f"
   }
 ]
+'''
+"cdh.toml" = '''
+[kbc]
+name = "offline_fs_kbc"
+
+[image]
+[[image.registry_config.registry]]
+prefix = "ghcr.io"
+location = "ghcr.io"
+
+[[image.registry_config.registry.mirror]]
+location = "registry-mirror.coco-system.svc.cluster.local:5000"
+insecure = true
 '''
 "network-policy.json" = '''
 {

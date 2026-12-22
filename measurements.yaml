@@ -16,7 +16,7 @@ profiles:
     profile: b200-hgx-8-768g
     version: 0.3.21
 - id: blz-1-h100-pcie-1-96g
-  initdata: init-data/aaf3922f6affc082bedc47395435c4f65a9ffc6a3df6c6f98e4233fdf53651b6.toml
+  initdata: init-data/be35dceea752b447bd827b1c36fd6426293b2dd9cb2329da3cfdf481906e1b44.toml
   podvm:
     profile: h100-pcie-1-96g
     version: 0.3.21
