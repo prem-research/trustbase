@@ -615,10 +615,22 @@ def catalog(inputs, release, previous=None, trusted_root=None):
     manifest, lock, documents = read_snapshot(inputs, trusted_root)
     revoked = load_revoked(inputs)
     check_succession(previous, release, revoked)
+
+    def reference(ident, path):
+        values = initdata(source_file(inputs, path).read_bytes(), ident)
+        return {"path": path, **{key: values[key]
+                for key in ("algorithm", "digest", "sha256", "host_data", "mr_config_id")}}
+
     workloads = {}
     for profile in sorted(manifest["profiles"], key=lambda p: p["id"]):
-        ident, path = profile["id"], profile["initdata"]
-        values = initdata(source_file(inputs, path).read_bytes(), ident)
+        ident = profile["id"]
+        initdata_entry = reference(ident, profile["initdata"])
+        if "previous" in profile:
+            previous_definition = profile["previous"]
+            initdata_entry["previous"] = {
+                **reference(ident, previous_definition["initdata"]),
+                "not_after": previous_definition["not_after"],
+            }
         releases = {}
         for tag in sorted(lock["workloads"][ident],
                           key=lambda tag: (stable_version(tag).precedence_key, tag)):
@@ -631,18 +643,7 @@ def catalog(inputs, release, previous=None, trusted_root=None):
             if selected["sev"]:
                 entry["snp"] = {cpu: data["measurement"]
                                 for cpu, data in sorted(selected["sev"].items())}
-        def reference(path, values):
-            return {"path": path, **{key: values[key]
-                    for key in ("algorithm", "digest", "sha256", "host_data", "mr_config_id")}}
-
-        workloads[ident] = {"initdata": reference(path, values), "releases": releases}
-        if "previous" in profile:
-            previous_path = profile["previous"]["initdata"]
-            previous_values = initdata(source_file(inputs, previous_path).read_bytes(), ident)
-            workloads[ident]["previous_initdata"] = {
-                **reference(previous_path, previous_values),
-                "not_after": profile["previous"]["not_after"],
-            }
+        workloads[ident] = {"initdata": initdata_entry, "releases": releases}
     result = {
         "schema_version": 1,
         "schema": f"https://raw.githubusercontent.com/{release['source_repository']}/"
@@ -840,8 +841,12 @@ def verify_package(dist, trusted_root=None, require_workloads=False, require_pro
             "release lacks the previous/revoked chain fields")
     previous = result["release"]["previous"]
     revoked = {entry["sha256"] for entry in result["revoked"]}
-    referenced = {w[key]["sha256"] for w in result["workloads"].values()
-                  for key in ("initdata", "previous_initdata") if key in w}
+    referenced = set()
+    for workload in result["workloads"].values():
+        initdata_entry = workload["initdata"]
+        referenced.add(initdata_entry["sha256"])
+        if "previous" in initdata_entry:
+            referenced.add(initdata_entry["previous"]["sha256"])
     require(not revoked & referenced, "revoked Init-Data is still referenced by the catalog")
     if min_version is not None:
         floor, actual = stable_version(min_version), stable_version(release["version"])

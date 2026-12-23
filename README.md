@@ -159,11 +159,11 @@ resulting candidate satisfies the floor and policy checks.
 
 Rolling out a replacement therefore needs no second release: the next catalog
 lists the new definition as `initdata` and the replaced one as
-`previous_initdata` with its deadline. Fleet should merge the candidate, wait
-until the published catalog lists the new digest for the workload, then roll
-the deployment within the window. New pods verify from the start and old pods
-keep verifying until `not_after`. Revoking the previous digest ends the overlap
-early.
+`initdata.previous`, with its deadline in `initdata.previous.not_after`. Fleet
+should merge the candidate, wait until the published catalog lists the new
+digest for the workload, then roll the deployment within the window. New pods
+verify from the start and old pods keep verifying until the deadline. Revoking
+the previous digest ends the overlap early.
 
 The pipeline is the dry run: the prepare job resolves, packages, and verifies the
 would-be release and uploads it with the admission report as a workflow
@@ -351,9 +351,9 @@ values a relying party matches against evidence. At `workloads[<id>]`:
 
 - `initdata` records the declared algorithm, full digest, and the derived
   `host_data` and `mr_config_id` registers for the workload.
-- `previous_initdata`, when present, records the same fields for the definition
-  this one replaced, plus `not_after`. A relying party accepts it only while
-  `not_after` is in the future; after that it ignores the block entirely.
+  When present, `initdata.previous` records the same measurement fields for the
+  replaced definition, plus `not_after`. A relying party accepts it only while
+  that timestamp is in the future.
 - `releases` is keyed by the exact PodVM tag. Each entry has an `snp` map from
   CPU model to the expected SNP `measurement`, and/or a `tdx` object with
   `mr_td`, `rtmr_0`, `rtmr_1`, and `rtmr_2`.
@@ -375,8 +375,8 @@ links to confirm the chain.
 A relying party verifies the Trustbase release's provenance, selects the
 **intended** workload ID, then selects the release entry and TEE matching the
 evidence and matches every register in that entry. `host_data` and
-`mr_config_id` come from the workload's `initdata` block, or from its
-`previous_initdata` block while that block's `not_after` has not passed. The
+`mr_config_id` come from the workload's `initdata` block, or from
+`initdata.previous` while its `not_after` timestamp is in the future. The
 relying party must not mix registers from different releases or TEEs, or accept
 an arbitrary workload ID supplied by the prover. The ID is a lookup key; workload enforcement
 depends on the measured guest consuming and enforcing its Init-Data policy and

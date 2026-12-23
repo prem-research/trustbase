@@ -847,7 +847,7 @@ class RolloutOverlapTests(Workspace):
         with self.assertRaisesRegex(t.Error, "revoked Init-Data is still registered"):
             t.validate(self.root)
 
-    def test_catalog_carries_previous_initdata_with_its_deadline(self):
+    def test_catalog_nests_previous_definition_and_its_deadline_in_initdata(self):
         path, raw = self.previous_for("model-router")
         inputs = self.snapshot()
         self.assertTrue((inputs / path).is_file(), "the frozen inputs include the previous definition")
@@ -855,20 +855,26 @@ class RolloutOverlapTests(Workspace):
         with patch.object(t, "verify_attestation"):
             result = t.package(inputs, dist, RELEASE)
             values = t.initdata(raw, "model-router")
-            self.assertEqual(result["workloads"]["model-router"]["previous_initdata"], {
+            initdata_entry = result["workloads"]["model-router"]["initdata"]
+            self.assertEqual(initdata_entry["previous"], {
                 "path": path, "not_after": self.DEADLINE,
                 **{key: values[key] for key in ("algorithm", "digest", "sha256", "host_data", "mr_config_id")}})
-            self.assertNotIn("previous_initdata", result["workloads"]["example-model"])
+            self.assertNotIn("previous_initdata", result["workloads"]["model-router"])
+            self.assertEqual(set(result["workloads"]["example-model"]["initdata"]),
+                             set(initdata_entry["previous"]) - {"not_after"})
             t.verify_package(dist)
             catalog = dist / "measurements.json"
             original = catalog.read_bytes()
             for message, edit in (
                 ("revoked Init-Data is still referenced",
                  lambda d: d.update(revoked=[{"id": "model-router", "sha256": t.sha256(raw), "reason": "faulty"}])),
-                ("not_after", lambda d: d["workloads"]["model-router"]["previous_initdata"].pop("not_after")),
+                ("'not_after' is a required property",
+                 lambda d: d["workloads"]["model-router"]["initdata"]["previous"].pop("not_after")),
+                ("previous_not_after", lambda d: d["workloads"]["model-router"]["initdata"].update(
+                    previous_not_after=self.DEADLINE)),
                 ("extra", lambda d: d["workloads"]["model-router"]["initdata"].update(extra=1)),
-                ("extra", lambda d: d["workloads"]["model-router"]["previous_initdata"].update(extra=1)),
-                ("catalog differs", lambda d: d["workloads"]["model-router"]["previous_initdata"].update(
+                ("extra", lambda d: d["workloads"]["model-router"]["initdata"]["previous"].update(extra=1)),
+                ("catalog differs", lambda d: d["workloads"]["model-router"]["initdata"]["previous"].update(
                     not_after="2030-01-01T00:00:00Z")),
             ):
                 doc = t.load_json(original)
