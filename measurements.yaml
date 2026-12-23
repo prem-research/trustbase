@@ -25,3 +25,8 @@ profiles:
   podvm:
     profile: h100-pcie-1-96g
     version: 0.3.21
+- id: muse-glimmer-15-30b-h100-pcie-1-96g
+  initdata: init-data/7a798e108c0029963f6568c22ea2aed832d6c96839a63c4d860229360a593f44.toml
+  podvm:
+    profile: h100-pcie-1-96g
+    version: 0.3.21
