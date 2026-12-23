@@ -44,6 +44,13 @@ POLICY_TRANSITION_PREDECESSOR = {
         "trustbase-inputs-v1.0.0.tar.gz": "f311fe2bf3a8ac689188f974195fbd59b325f457ea7f2fec39baf10d5492d201",
     },
 }
+# Exact schema bytes used before rollout overlap. Processor-keyed catalogs
+# from this period use the current catalog rules without rollout fields.
+PRE_OVERLAP_SCHEMA_DIGESTS = {
+    "schemas/admission.schema.json": "a873c60d204b7a27f0f1311a80cd2d4a6b0b9830287254034bdd2f24cf67a69b",
+    "schemas/manifest.schema.json": "d56858364fb0405a064c691350057d12a8b268a32c3de84a3c69ce1150611eec",
+    "schemas/measurements.schema.json": "4118b621a7a5a236b3438453b1e1486b7c83ec16f898cc392a00c55f40b5a719",
+}
 KATA_REVISION = "cf82bb35c80320178bf7570252fe75d6fb263209"
 MAX_FILE = 16 * 1024 * 1024
 MAX_ARCHIVE = 128 * 1024 * 1024
@@ -197,6 +204,22 @@ def load_revoked(root):
     return entries
 
 
+def parse_not_after(value):
+    """The absolute UTC deadline after which a replaced Init-Data is no longer acceptable."""
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError) as exc:
+        raise Error(f"invalid not_after timestamp: {value!r}") from exc
+
+
+def initdata_paths(profile):
+    """The current Init-Data path and, during a rollout overlap, the replaced one."""
+    paths = [profile["initdata"]]
+    if "previous" in profile:
+        paths.append(profile["previous"]["initdata"])
+    return paths
+
+
 def policy_payloads(root):
     """Public policy names and bytes, read only from this authoring root or snapshot."""
     root = Path(root)
@@ -227,11 +250,8 @@ def validate(root, require_workloads=False):
     ids = set()
     paths = set()
     digests = set()
-    for profile in manifest["profiles"]:
-        ident = profile["id"]
-        require(ident not in ids, f"duplicate workload id: {ident}")
-        ids.add(ident)
-        path = profile["initdata"]
+
+    def register(ident, path):
         match = re.fullmatch(r"init-data/([0-9a-f]{64})\.toml", path)
         require(match is not None, f"{ident}: expected init-data/<sha256>.toml")
         require(path not in paths, f"{ident}: Init-Data file is already assigned: {path}")
@@ -240,6 +260,15 @@ def validate(root, require_workloads=False):
         require(match.group(1) == sha256(raw), f"{ident}: Init-Data filename SHA-256 mismatch")
         digests.add(match.group(1))
         initdata(raw, ident)
+
+    for profile in manifest["profiles"]:
+        ident = profile["id"]
+        require(ident not in ids, f"duplicate workload id: {ident}")
+        ids.add(ident)
+        for path in initdata_paths(profile):
+            register(ident, path)
+        if "previous" in profile:
+            parse_not_after(profile["previous"]["not_after"])
         constraint(profile["podvm"]["version"])
     # Every production definition must be represented in the catalog.
     directory = root / "init-data"
@@ -489,11 +518,14 @@ def snapshot_schema_names():
 
 
 def snapshot_catalog_schema(inputs):
-    """Select only schema versions whose trusted bytes match the frozen archive."""
+    """Return the trusted catalog schema and whether it supports rollout overlap."""
     raw = source_file(inputs, "schemas/measurements.schema.json").read_bytes()
-    for name in ("measurements.schema.json", "legacy/measurements-v1.schema.json"):
-        if raw == source_file(ROOT / "schemas", name).read_bytes():
-            return name
+    if raw == source_file(ROOT / "schemas", "measurements.schema.json").read_bytes():
+        return "measurements.schema.json", True
+    if raw == source_file(ROOT / "schemas", "legacy/measurements-v1.schema.json").read_bytes():
+        return "legacy/measurements-v1.schema.json", False
+    if sha256(raw) == PRE_OVERLAP_SCHEMA_DIGESTS["schemas/measurements.schema.json"]:
+        return "measurements.schema.json", False
     require(False, "snapshot schema differs from a supported Trustbase version: "
                    "schemas/measurements.schema.json")
 
@@ -532,8 +564,8 @@ def resolve(root, output, github=None, trusted_root=None):
         if (root / "revoked.yaml").exists() or (root / "revoked.yaml").is_symlink():
             write_file(staging, "revoked.yaml", source_file(root, "revoked.yaml").read_bytes())
         for profile in manifest["profiles"]:
-            write_file(staging, profile["initdata"],
-                       source_file(root, profile["initdata"]).read_bytes())
+            for path in initdata_paths(profile):
+                write_file(staging, path, source_file(root, path).read_bytes())
         for name in snapshot_schema_names():
             write_file(staging, name, source_file(ROOT, name).read_bytes())
         locked = {}
@@ -579,9 +611,7 @@ def read_snapshot(inputs, trusted_root=None):
     require(lock["repository"] == PODVM_REPO, "unexpected PodVM repository in resolution")
     require(inventory(inputs) == lock["files"], "frozen input inventory/checksum mismatch")
     # Never let schemas supplied by an input archive redefine our validation rules.
-    # Historical archives select trusted legacy rules only by exact bytes. They
-    # retain their original schema set and cannot add the new processor schema.
-    catalog_schema = snapshot_catalog_schema(inputs)
+    catalog_schema, rollout_overlap = snapshot_catalog_schema(inputs)
     legacy_tdx = catalog_schema == "legacy/measurements-v1.schema.json"
     for name in snapshot_schema_names():
         if name == "schemas/measurements.schema.json":
@@ -590,9 +620,16 @@ def read_snapshot(inputs, trusted_root=None):
             require(not (inputs / name).exists(),
                     "legacy snapshots cannot contain the processor catalog schema")
             continue
-        require(source_file(inputs, name).read_bytes() == source_file(ROOT, name).read_bytes(),
+        raw = source_file(inputs, name).read_bytes()
+        if not rollout_overlap and name in PRE_OVERLAP_SCHEMA_DIGESTS:
+            matches = sha256(raw) == PRE_OVERLAP_SCHEMA_DIGESTS[name]
+        else:
+            matches = raw == source_file(ROOT, name).read_bytes()
+        require(matches,
                 f"snapshot schema differs from this Trustbase version: {name}")
     manifest = validate(inputs)
+    require(rollout_overlap or all("previous" not in profile for profile in manifest["profiles"]),
+            "pre-overlap snapshots cannot contain previous Init-Data")
     policy_payloads(inputs)
     ids = {profile["id"] for profile in manifest["profiles"]}
     require(set(lock["workloads"]) == ids, "resolution workload set differs from manifest")
@@ -650,7 +687,7 @@ def check_succession(previous, release, revoked):
 
 def catalog(inputs, release, previous=None, trusted_root=None, document=None):
     manifest, lock, documents = read_snapshot(inputs, trusted_root)
-    catalog_schema = snapshot_catalog_schema(inputs)
+    catalog_schema, _ = snapshot_catalog_schema(inputs)
     if document is not None:
         # read_snapshot has authenticated the frozen inventory before selecting
         # the historical profile from its exact trusted schema bytes.
@@ -658,10 +695,22 @@ def catalog(inputs, release, previous=None, trusted_root=None, document=None):
     legacy_tdx = catalog_schema == "legacy/measurements-v1.schema.json"
     revoked = load_revoked(inputs)
     check_succession(previous, release, revoked)
+
+    def reference(ident, path):
+        values = initdata(source_file(inputs, path).read_bytes(), ident)
+        return {"path": path, **{key: values[key]
+                for key in ("algorithm", "digest", "sha256", "host_data", "mr_config_id")}}
+
     workloads = {}
     for profile in sorted(manifest["profiles"], key=lambda p: p["id"]):
-        ident, path = profile["id"], profile["initdata"]
-        values = initdata(source_file(inputs, path).read_bytes(), ident)
+        ident = profile["id"]
+        initdata_entry = reference(ident, profile["initdata"])
+        if "previous" in profile:
+            previous_definition = profile["previous"]
+            initdata_entry["previous"] = {
+                **reference(ident, previous_definition["initdata"]),
+                "not_after": previous_definition["not_after"],
+            }
         releases = {}
         for tag in sorted(lock["workloads"][ident],
                           key=lambda tag: (stable_version(tag).precedence_key, tag)):
@@ -679,11 +728,7 @@ def catalog(inputs, release, previous=None, trusted_root=None, document=None):
             if selected["sev"]:
                 entry["snp"] = {cpu: data["measurement"]
                                 for cpu, data in sorted(selected["sev"].items())}
-        workloads[ident] = {
-            "initdata": {"path": path, **{key: values[key]
-                         for key in ("algorithm", "digest", "sha256", "host_data", "mr_config_id")}},
-            "releases": releases,
-        }
+        workloads[ident] = {"initdata": initdata_entry, "releases": releases}
     result = {
         "schema_version": 1,
         "schema": f"https://raw.githubusercontent.com/{release['source_repository']}/"
@@ -882,9 +927,6 @@ def verify_package(dist, trusted_root=None, require_workloads=False, require_pro
     require("previous" in result["release"] and "revoked" in result,
             "release lacks the previous/revoked chain fields")
     previous = result["release"]["previous"]
-    revoked = {entry["sha256"] for entry in result["revoked"]}
-    referenced = {w["initdata"]["sha256"] for w in result["workloads"].values()}
-    require(not revoked & referenced, "revoked Init-Data is still referenced by the catalog")
     if min_version is not None:
         floor, actual = stable_version(min_version), stable_version(release["version"])
         require(floor is not None, f"invalid minimum version: {min_version!r}")
@@ -904,6 +946,14 @@ def verify_package(dist, trusted_root=None, require_workloads=False, require_pro
                 require(age <= max_age,
                         f"release signing event is {int(age)} s old, above the maximum {int(max_age)} s")
         expected = catalog(inputs, release, previous, trusted_root, document=result)
+        revoked = {entry["sha256"] for entry in result["revoked"]}
+        referenced = set()
+        for workload in result["workloads"].values():
+            initdata_entry = workload["initdata"]
+            referenced.add(initdata_entry["sha256"])
+            if "previous" in initdata_entry:
+                referenced.add(initdata_entry["previous"]["sha256"])
+        require(not revoked & referenced, "revoked Init-Data is still referenced by the catalog")
         require(json_bytes(expected) == raw_catalog, "catalog differs from frozen inputs")
         require(sha256(archive_bytes(inputs)) == hash_file(dist / archive),
                 "input archive is not reproducibly packaged")

@@ -184,3 +184,4 @@ floor:
   - /dev/tdx_guest
   # Ceiling only; resolution requires exactly the PodVM profile's GPU count.
   max_gpu_devices: 8
+  rollout_overlap_seconds: 86400
