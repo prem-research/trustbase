@@ -31,12 +31,25 @@ CONFIG = admission.load_config(t.ROOT)
 NEW_ID = "new-model-h100-pcie-1-96g"
 NEW_CANDIDATE = CANDIDATE.replace(f'"id" = "{QWEN_ID}"'.encode(),
                                   f'"id" = "{NEW_ID}"'.encode(), 1)
+# The reviewed floor the suite runs against, read from admission.yaml rather than from the
+# registered workloads: those only catch up to a reviewed floor change when Fleet re-targets
+# them, so a floor bump would otherwise break this suite before any candidate arrives.
+H100_FLOOR = next(dict(selection) for selection in CONFIG["floor"]["podvm_selections"]
+                  if selection["profile"] == "h100-pcie-1-96g")
+# A floor version this suite never allows, to prove the gate refuses what is not reviewed.
+UNREVIEWED_VERSION = next(v for v in ("0.3.18", "0.3.19", "0.3.20", "0.3.21")
+                          if {"profile": "h100-pcie-1-96g", "version": v} != H100_FLOOR)
+
+
+def profile(profiles, ident):
+    """The registered profile for a workload, wherever it sits in the manifest."""
+    return next(p for p in profiles if p["id"] == ident)
 
 
 def payload(**overrides):
     base = {"schema_version": 1, "workload": QWEN_ID, "repository": "prem-research/coco-fleet",
             "commit": "c" * 40, "path": f"candidates/{t.sha256(CANDIDATE)}.toml",
-            "sha256": t.sha256(CANDIDATE), "podvm": {"profile": "h100-pcie-1-96g", "version": "0.3.18"}}
+            "sha256": t.sha256(CANDIDATE), "podvm": dict(H100_FLOOR)}
     base.update(overrides)
     return base
 
@@ -66,6 +79,7 @@ class ReceiverTests(unittest.TestCase):
         for name in ("measurements.yaml", "revoked.yaml", "admission.yaml"):
             shutil.copyfile(t.ROOT / name, self.root / name)
         shutil.copytree(t.ROOT / "init-data", self.root / "init-data")
+        self.registered = t.validate(self.root)["profiles"]
 
     def event(self, **overrides):
         path = Path(self.temporary.name) / "event.json"
@@ -97,8 +111,8 @@ class ReceiverTests(unittest.TestCase):
             ({"repository": "someone/else"}, "not prem-research/coco-fleet"),
             ({"path": "other/" + t.sha256(CANDIDATE) + ".toml"}, "candidates/<sha256>.toml"),
             ({"path": "candidates/" + "0" * 64 + ".toml"}, "candidates/<sha256>.toml"),
-            ({"podvm": {"profile": "h100-pcie-1-96g", "version": "0.3.19"}}, "reviewed admission floor"),
-            ({"podvm": {"profile": "other", "version": "0.3.18"}}, "reviewed admission floor"),
+            ({"podvm": {"profile": "h100-pcie-1-96g", "version": UNREVIEWED_VERSION}}, "reviewed admission floor"),
+            ({"podvm": {"profile": "other", "version": H100_FLOOR["version"]}}, "reviewed admission floor"),
         ):
             with self.subTest(change=change), self.assertRaisesRegex(t.Error, message):
                 receive.validate_payload(payload(**change), CONFIG, manifest)
@@ -122,15 +136,22 @@ class ReceiverTests(unittest.TestCase):
             self.assertTrue(receive.import_candidate(self.root, payload(), CANDIDATE))
         manifest = t.validate(self.root)
         target = f"init-data/{t.sha256(CANDIDATE)}.toml"
-        self.assertEqual(manifest["profiles"][0]["initdata"], target)
-        # The replaced definition stays registered as `previous` for the reviewed overlap window.
-        self.assertEqual(manifest["profiles"][0]["previous"],
+        # Every registered workload keeps its id; the imported one moves to the new TOML.
+        imported = profile(manifest["profiles"], QWEN_ID)
+        self.assertEqual(imported["initdata"], target)
+        self.assertEqual(imported["podvm"], H100_FLOOR)
+        self.assertEqual(imported["previous"],
                          {"initdata": QWEN_PATH, "not_after": "2026-10-22T12:00:00Z"})
+        self.assertEqual(len(manifest["profiles"]), len(self.registered))
+        self.assertEqual({p["id"] for p in manifest["profiles"]}, {p["id"] for p in self.registered})
         self.assertTrue((self.root / QWEN_PATH).exists())
         self.assertEqual((self.root / target).read_bytes(), CANDIDATE)
         text = (self.root / "measurements.yaml").read_text()
-        self.assertIn("version: 0.3.18", text)
-        self.assertEqual(text.count("initdata:"), 2)
+        # The import moves one workload; every other registration keeps its exact selection.
+        # Assert that invariant rather than a version literal, which every floor bump moves.
+        self.assertEqual([p for p in manifest["profiles"] if p["id"] != QWEN_ID],
+                         [p for p in self.registered if p["id"] != QWEN_ID])
+        self.assertEqual(text.count(f"initdata: {target}"), 1)
         self.assertFalse(receive.import_candidate(self.root, payload(), CANDIDATE))
         with self.assertRaisesRegex(t.Error, "do not match the dispatched SHA-256"):
             receive.import_candidate(self.root, payload(), CANDIDATE + b"\n")
@@ -142,36 +163,40 @@ class ReceiverTests(unittest.TestCase):
             receive.import_candidate(self.root, payload(), first)
             receive.import_candidate(self.root, payload(sha256=t.sha256(second),
                                                         path=f"candidates/{t.sha256(second)}.toml"), second)
-        profile = t.validate(self.root)["profiles"][0]
-        self.assertEqual(profile["initdata"], f"init-data/{t.sha256(second)}.toml")
-        self.assertEqual(profile["previous"]["initdata"], f"init-data/{t.sha256(first)}.toml")
+        imported = profile(t.validate(self.root)["profiles"], QWEN_ID)
+        self.assertEqual(imported["initdata"], f"init-data/{t.sha256(second)}.toml")
+        self.assertEqual(imported["previous"]["initdata"], f"init-data/{t.sha256(first)}.toml")
         self.assertFalse((self.root / QWEN_PATH).exists(), "the definition before `previous` is deleted")
         # Rolling back to the previous bytes swaps the two registrations and deletes nothing.
         with patch.object(receive, "utcnow", return_value=datetime.datetime(2026, 10, 22, tzinfo=datetime.timezone.utc)):
             self.assertTrue(receive.import_candidate(self.root, payload(), first))
-        profile = t.validate(self.root)["profiles"][0]
-        self.assertEqual(profile["initdata"], f"init-data/{t.sha256(first)}.toml")
-        self.assertEqual(profile["previous"], {"initdata": f"init-data/{t.sha256(second)}.toml",
-                                               "not_after": "2026-10-23T00:00:00Z"})
-        self.assertEqual(sorted(p.name for p in (self.root / "init-data").glob("*.toml")),
-                         sorted(f"{t.sha256(raw)}.toml" for raw in (first, second)))
+        imported = profile(t.validate(self.root)["profiles"], QWEN_ID)
+        self.assertEqual(imported["initdata"], f"init-data/{t.sha256(first)}.toml")
+        self.assertEqual(imported["previous"], {"initdata": f"init-data/{t.sha256(second)}.toml",
+                                                "not_after": "2026-10-23T00:00:00Z"})
+        other_paths = {path for p in self.registered if p["id"] != QWEN_ID for path in t.initdata_paths(p)}
+        expected = other_paths | {f"init-data/{t.sha256(raw)}.toml" for raw in (first, second)}
+        self.assertEqual({p.relative_to(self.root).as_posix()
+                          for p in (self.root / "init-data").glob("*.toml")}, expected)
 
     def test_podvm_only_change_leaves_previous_untouched(self):
         with patch.object(receive, "utcnow", return_value=datetime.datetime(2026, 10, 21, tzinfo=datetime.timezone.utc)):
             receive.import_candidate(self.root, payload(), CANDIDATE)
-        before = t.validate(self.root)["profiles"][0]
-        selection = {"profile": "h100-pcie-1-96g", "version": "0.3.19"}
+        before = profile(t.validate(self.root)["profiles"], QWEN_ID)
+        selection = {"profile": "h100-pcie-1-96g", "version": UNREVIEWED_VERSION}
         self.allow_selection(selection)
         self.assertTrue(receive.import_candidate(self.root, payload(podvm=selection), CANDIDATE))
-        after = t.validate(self.root)["profiles"][0]
+        after = profile(t.validate(self.root)["profiles"], QWEN_ID)
         self.assertEqual(after, {**before, "podvm": selection})
         self.assertTrue((self.root / QWEN_PATH).exists())
 
     def test_import_refuses_revoked_and_wrong_workload_identity(self):
         (self.root / "revoked.yaml").write_text(
             f"schema_version: 1\nentries:\n  - id: {QWEN_ID}\n    sha256: '{t.sha256(CANDIDATE)}'\n    reason: test\n")
+        # The exact committed bytes: an unreviewed selection must not answer for them first.
+        committed = next(p["podvm"] for p in self.registered if p["id"] == QWEN_ID)
         with self.assertRaisesRegex(t.Error, "revoked"):
-            receive.import_candidate(self.root, payload(), CANDIDATE)
+            receive.import_candidate(self.root, payload(podvm=committed), CANDIDATE)
         (self.root / "revoked.yaml").write_text("schema_version: 1\nentries: []\n")
         with self.assertRaisesRegex(t.Error, "data.id must exactly match"):
             receive.import_candidate(self.root, payload(workload="other"), CANDIDATE)
@@ -179,40 +204,66 @@ class ReceiverTests(unittest.TestCase):
     def test_import_new_workload_and_update_podvm_selection(self):
         new_payload = payload(workload=NEW_ID, sha256=t.sha256(NEW_CANDIDATE),
                               path=f"candidates/{t.sha256(NEW_CANDIDATE)}.toml")
-        before = t.validate(self.root)["profiles"][0].copy()
+        before = profile(t.validate(self.root)["profiles"], QWEN_ID).copy()
         self.assertTrue(receive.import_candidate(self.root, new_payload, NEW_CANDIDATE))
         profiles = t.validate(self.root)["profiles"]
-        self.assertEqual(profiles[0], before)
-        self.assertEqual(profiles[1], {"id": NEW_ID,
+        self.assertEqual(profile(profiles, QWEN_ID), before)
+        self.assertEqual(profile(profiles, NEW_ID), {"id": NEW_ID,
             "initdata": f"init-data/{t.sha256(NEW_CANDIDATE)}.toml",
             "podvm": new_payload["podvm"]})
         self.assertFalse(receive.import_candidate(self.root, new_payload, NEW_CANDIDATE))
 
-        updated_selection = {"profile": "h100-pcie-1-96g", "version": "0.3.19"}
+        updated_selection = {"profile": "h100-pcie-1-96g", "version": UNREVIEWED_VERSION}
         changed = payload(workload=NEW_ID, sha256=t.sha256(NEW_CANDIDATE),
                           path=new_payload["path"], podvm=updated_selection)
         with self.assertRaisesRegex(t.Error, "reviewed admission floor"):
             receive.import_candidate(self.root, changed, NEW_CANDIDATE)
         self.allow_selection(updated_selection)
         self.assertTrue(receive.import_candidate(self.root, changed, NEW_CANDIDATE))
-        self.assertEqual(t.validate(self.root)["profiles"][1]["podvm"], updated_selection)
+        self.assertEqual(profile(t.validate(self.root)["profiles"], NEW_ID)["podvm"], updated_selection)
         self.assertFalse(receive.import_candidate(self.root, changed, NEW_CANDIDATE))
 
     def test_release_admission_rejects_registration_outside_podvm_floor(self):
         manifest = t.validate(self.root)
-        manifest["profiles"][0]["podvm"]["version"] = "0.3.19"
+        manifest["profiles"][0]["podvm"]["version"] = UNREVIEWED_VERSION
         (self.root / "measurements.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
-        args = SimpleNamespace(root=self.root, config=None, all=True, ids=[],
-                               static_only=True, evaluator=None, report=None)
+        outside = manifest["profiles"][0]["id"]
+        # A floor change lands before Fleet re-dispatches: --all gates the reviewed workloads
+        # and holds the rest back, but a workload named on the command line is still refused.
+        reports = admission.cli(SimpleNamespace(root=self.root, config=None, all=True, ids=[],
+                                                static_only=True, evaluator=None, report=None))
+        admitted = {report["workload"] for report in reports}
+        self.assertNotIn(outside, admitted)
+        self.assertEqual(admitted, {p["id"] for p in manifest["profiles"]
+                                    if p["podvm"] in CONFIG["floor"]["podvm_selections"]})
         with self.assertRaisesRegex(t.Error, "reviewed admission floor"):
-            admission.cli(args)
+            admission.cli(SimpleNamespace(root=self.root, config=None, all=False, ids=[outside],
+                                          static_only=True, evaluator=None, report=None))
 
     def test_next_tag(self):
-        listing = {"tags?per_page=100&page=1": [{"name": n} for n in ("v1.2.3", "v1.10.0", "v2.0.0-rc.1", "dev", "v1.9.9")]}
+        releases = [{"tag_name": n, "draft": False, "prerelease": False}
+                    for n in ("v1.2.3", "v1.10.0", "v2.0.0-rc.1", "v1.9.9")]
+        listing = {"releases?per_page=100&page=1": releases}
         with patch.object(receive, "api", lambda repository, path, token: json.dumps(listing[path]).encode()):
             self.assertEqual(receive.next_tag("prem-research/trustbase", "x"), "v1.10.1")
         with patch.object(receive, "api", lambda repository, path, token: b"[]"):
             self.assertEqual(receive.next_tag("prem-research/trustbase", "x"), "v1.0.0")
+
+    def test_next_tag_ignores_a_stranded_tag_from_a_failed_release(self):
+        # A release that failed after pushing its tag leaves v1.1.4 tagged but unpublished.
+        # The next tag must reuse v1.1.4 rather than step to v1.1.5, which git tag would refuse.
+        releases = [{"tag_name": n, "draft": False, "prerelease": False}
+                    for n in ("v1.1.2", "v1.1.3")]
+        tags = [{"name": n} for n in ("v1.1.2", "v1.1.3", "v1.1.4")]
+
+        def api(repository, path, token):
+            if path.startswith("releases"):
+                return json.dumps(releases).encode()
+            return json.dumps(tags).encode()
+
+        with patch.object(receive, "api", api):
+            self.assertEqual(receive.next_tag("prem-research/trustbase", "x"), "v1.1.4")
+            self.assertEqual(receive.latest_published_tag("prem-research/trustbase", "x"), "v1.1.3")
 
     def test_publish_waits_for_previous_release_without_skipping_tags(self):
         output = Path(self.temporary.name) / "out"
@@ -255,7 +306,8 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual((output / "changes.patch").read_bytes(), b"candidate patch")
         self.assertEqual(t.load_json((output / "prepared.json").read_bytes())["sha256"], t.sha256(CANDIDATE))
         self.assertTrue((output / "admission-report.json").exists())
-        self.assertEqual(t.validate(self.root)["profiles"][0]["initdata"], f"init-data/{t.sha256(CANDIDATE)}.toml")
+        self.assertEqual(profile(t.validate(self.root)["profiles"], QWEN_ID)["initdata"],
+                         f"init-data/{t.sha256(CANDIDATE)}.toml")
 
     def test_denied_candidate_never_prepares_a_publishable_change(self):
         env = {"GITHUB_REPOSITORY": "prem-research/trustbase", "GITHUB_SHA": "a" * 40,
@@ -285,7 +337,8 @@ class ReceiverTests(unittest.TestCase):
         candidate = payload(workload=workload, sha256=t.sha256(raw), path=f"candidates/{t.sha256(raw)}.toml")
         env = {"GITHUB_REPOSITORY": "prem-research/trustbase", "GITHUB_SHA": "a" * 40,
                "GITHUB_EVENT_PATH": str(self.event(workload=workload, sha256=candidate["sha256"],
-                                                        path=candidate["path"])), "RELEASE_TOKEN": "release"}
+                                                   path=candidate["path"])), "RELEASE_TOKEN": "release",
+               "RELEASE_APP_SLUG": "trustbase-release"}
         with patch.dict(os.environ, env, clear=True), patch.object(receive, "OUTPUT", output):
             receive.import_candidate(self.root, candidate, raw)
             if widen is not None:
@@ -304,22 +357,23 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(t.sha256((checkout / "init-data" / (candidate["sha256"] + ".toml")).read_bytes()),
                          candidate["sha256"])
         self.assertEqual(t.validate(checkout)["profiles"][-1]["id"], NEW_ID)
-        self.assertEqual(publish.call_args.args[1:4], ("prem-research/trustbase", "release", "v1.0.1"))
+        self.assertEqual(publish.call_args.args[1:5],
+                         ("prem-research/trustbase", "release", "trustbase-release", "v1.0.1"))
 
     def test_prepared_replacement_applies_with_the_previous_definition_kept(self):
         prepared = self.prepare_in_clone(workload=QWEN_ID, raw=CANDIDATE)
         with patch.dict(os.environ, prepared.env, clear=True), patch.object(receive, "OUTPUT", prepared.output), \
                 patch.object(receive, "ROOT", prepared.checkout):
             receive.apply_prepared()
-        profile = t.validate(prepared.checkout)["profiles"][0]
-        self.assertEqual(profile["initdata"], f"init-data/{t.sha256(CANDIDATE)}.toml")
-        self.assertEqual(profile["previous"]["initdata"], QWEN_PATH)
+        imported = profile(t.validate(prepared.checkout)["profiles"], QWEN_ID)
+        self.assertEqual(imported["initdata"], f"init-data/{t.sha256(CANDIDATE)}.toml")
+        self.assertEqual(imported["previous"]["initdata"], QWEN_PATH)
         self.assertTrue((prepared.checkout / QWEN_PATH).exists())
 
     def test_prepared_patch_may_not_change_other_workloads(self):
         def widen(root):
             manifest = yaml.safe_load((root / "measurements.yaml").read_text())
-            next(p for p in manifest["profiles"] if p["id"] == QWEN_ID)["podvm"]["version"] = "0.3.19"
+            profile(manifest["profiles"], QWEN_ID)["podvm"]["version"] = UNREVIEWED_VERSION
             (root / "measurements.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
         prepared = self.prepare_in_clone(widen)
         with patch.dict(os.environ, prepared.env, clear=True), patch.object(receive, "OUTPUT", prepared.output), \
@@ -336,9 +390,17 @@ class ReceiverTests(unittest.TestCase):
 
     def test_main_already_imported_is_a_noop(self):
         committed = (t.ROOT / QWEN_PATH).read_bytes()
+        # The no-op is a dispatch repeating the registration it already produced, so first
+        # reach that state through the real import path; then the same dispatch changes nothing.
+        registered = next((p["podvm"] for p in self.registered if p["id"] == QWEN_ID), H100_FLOOR)
+        if registered not in CONFIG["floor"]["podvm_selections"]:
+            registered = H100_FLOOR
+            self.assertTrue(receive.import_candidate(
+                self.root, payload(podvm=registered, path=f"candidates/{t.sha256(committed)}.toml",
+                                   sha256=t.sha256(committed)), committed))
         env = {"GITHUB_REPOSITORY": "prem-research/trustbase", "GITHUB_SHA": "a" * 40,
                "GITHUB_EVENT_PATH": str(self.event(path=f"candidates/{t.sha256(committed)}.toml",
-                                                   sha256=t.sha256(committed))),
+                                                   sha256=t.sha256(committed), podvm=registered)),
                "FLEET_TOKEN": "fleet", "RELEASE_TOKEN": "release"}
         output = Path(self.temporary.name) / "out"
         with patch.dict(os.environ, env, clear=True), patch.object(receive, "api", FakeFleet(content=committed)), \
@@ -351,9 +413,11 @@ class ReceiverTests(unittest.TestCase):
 
     def test_publish_uses_an_atomic_push_with_a_header_credential(self):
         with patch.object(receive.subprocess, "run") as run:
-            receive.publish(self.root, "prem-research/trustbase", "secret", "v1.0.1", "msg")
+            receive.publish(self.root, "prem-research/trustbase", "secret", "trustbase-release", "v1.0.1", "msg")
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual([c[c.index("-c") - 1] if False else c[-3:] for c in commands][-1],
+        self.assertIn("user.name=trustbase-release[bot]", commands[-1])
+        self.assertIn("user.email=trustbase-release[bot]@users.noreply.github.com", commands[-1])
+        self.assertEqual(commands[-1][-3:],
                          ["https://github.com/prem-research/trustbase", "HEAD:refs/heads/main", "refs/tags/v1.0.1"])
         self.assertIn("--atomic", commands[-1])
         self.assertTrue(all("secret" not in part for c in commands for part in c))

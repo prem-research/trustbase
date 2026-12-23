@@ -293,13 +293,12 @@ def static_checks(doc, policy, config):
                 if repository not in floor["image_repositories"]:
                     note(f"{prefix} image repository {repository} is not allowed")
         caps = oci["Process"].get("Capabilities") or {}
-        privileged = False
-        for field in ("Ambient", "Bounding", "Effective", "Inheritable", "Permitted"):
-            value = caps.get(field)
-            if value not in ([], ["$(default_caps)"], ["$(privileged_caps)"]):
-                note(f"{prefix} capability set {field} must be empty, default, or privileged: {value}")
-            privileged = privileged or value == ["$(privileged_caps)"]
-        if privileged and floor["privileged_containers"].get(name) != repository:
+        declared_privileged = repository is not None and floor["privileged_containers"].get(name) == repository
+        cap_notes, resolved = cap_findings(caps, expected, declared_privileged, prefix)
+        findings.extend(cap_notes)
+        # Privilege is what the container can actually reach: any field beyond the default ceiling.
+        privileged = any(names - set(expected["default_caps"]) for names in resolved.values())
+        if privileged and not declared_privileged:
             note(f"{prefix} requests privileged capabilities but is not the declared "
                  f"privileged container for repository {repository}")
         if oci["Linux"].get("Devices") != []:
@@ -328,6 +327,14 @@ def static_checks(doc, policy, config):
     if gpu_total > floor["max_gpu_devices"]:
         note(f"pod declares {gpu_total} VFIO device(s); the floor allows {floor['max_gpu_devices']}")
     return findings
+
+
+def declared_gpu_devices(raw):
+    """GPU devices a generated policy declares; None for a policy without policy_data."""
+    rego = tomllib.loads(raw.decode("utf-8")).get("data", {}).get("policy.rego", "")
+    if not re.search(r"^[ \t]*policy_data\b", rego, re.M):
+        return None
+    return sum(len(c.get("devices", [])) for c in split_policy(rego).policy_data.get("containers", []))
 
 
 def static_checks_deny_all(policy, config):
@@ -384,12 +391,63 @@ def substitute(value, ids):
     return value
 
 
+CAP_FIELDS = ("Ambient", "Bounding", "Effective", "Inheritable", "Permitted")
+CAP_MACROS = {"$(default_caps)": "default_caps", "$(privileged_caps)": "privileged_caps"}
+
+
 def expand_caps(values, common):
     if values == ["$(default_caps)"]:
         return list(common["default_caps"])
     if values == ["$(privileged_caps)"]:
         return list(common["privileged_caps"])
     return list(values)
+
+
+def cap_findings(caps, expected, declared_privileged, prefix):
+    """Check one container's capability sets against the reviewed ceilings.
+
+    genpolicy writes a macro when securityContext asks for the defaults or for privileged, and
+    the expanded list when it asks for a subset, so a capability set is checked as a set: it must
+    be within the container's ceiling, and the five fields must describe one OCI capability triple
+    the kernel would accept (Effective <= Permitted <= Bounding, Ambient <= Permitted).
+    """
+    findings = []
+    ceilings = {"default_caps": set(expected["default_caps"]),
+                "privileged_caps": set(expected["privileged_caps"])}
+    resolved = {}
+    for field in CAP_FIELDS:
+        value = caps.get(field)
+        if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+            findings.append(f"{prefix} capability set {field} is not a list of names: {value!r}")
+            continue
+        macros = [c for c in value if c in CAP_MACROS]
+        if macros:
+            if len(value) != 1:
+                findings.append(f"{prefix} capability set {field} mixes a macro with literals: {value}")
+            else:
+                resolved[field] = set(ceilings[CAP_MACROS[value[0]]])
+            continue
+        if len(set(value)) != len(value):
+            findings.append(f"{prefix} capability set {field} repeats a name: {value}")
+        resolved[field] = set(value)
+    ceiling = ceilings["privileged_caps" if declared_privileged else "default_caps"]
+    for field, names in resolved.items():
+        outside = names - ceiling
+        if outside:
+            findings.append(f"{prefix} capability set {field} exceeds the "
+                            f"{'privileged' if declared_privileged else 'default'} ceiling: {sorted(outside)}")
+    # Ambient and Inheritable survive execve, so they stay empty unless the container is the
+    # declared privileged one; the kernel rejects Ambient outside Permitted anyway.
+    for field in ("Ambient", "Inheritable"):
+        if resolved.get(field) and not declared_privileged:
+            findings.append(f"{prefix} capability set {field} must be empty: {sorted(resolved[field])}")
+    order = (("Effective", "Permitted"), ("Permitted", "Bounding"), ("Ambient", "Permitted"),
+             ("Inheritable", "Bounding"))
+    for inner, outer in order:
+        if inner in resolved and outer in resolved and not resolved[inner] <= resolved[outer]:
+            findings.append(f"{prefix} capability set {inner} is not within {outer}: "
+                            f"{sorted(resolved[inner] - resolved[outer])}")
+    return findings, resolved
 
 
 def container_request(pd, index, ids, config, vfio_mode="hot"):
@@ -429,7 +487,7 @@ def container_request(pd, index, ids, config, vfio_mode="hot"):
         if vfio_mode == "hot":
             devices.append({"id": f"vfio{number}", "type_": device["type_"], "vm_path": device["vm_path"],
                             "container_path": f"{vfio_path}{number}",
-                            "options": [f"0000:{number + 1:02x}:00.0=0{number + 3}/02"]})
+                            "options": [f"0000:{number + 1:02x}:00.0={number + 3:02x}/02"]})
 
     image = pd["cluster_config"]["pause_container_image"] if is_sandbox else annotations[IMAGE_KEY]
     storages = [{"driver": "image_guest_pull", "driver_options": [], "source": image, "fstype": "overlay",
@@ -554,7 +612,7 @@ def mutations(request, policy_container, pd, config):
     vfio_path = config["policy_data"]["vfio_device_path"]
     annotations = request["OCI"]["Annotations"]
     is_sandbox = annotations.get(TYPE_KEY) == "sandbox"
-    privileged = request["OCI"]["Process"]["Capabilities"]["Bounding"] == list(common["privileged_caps"])
+    privileged = bool(set(request["OCI"]["Process"]["Capabilities"]["Bounding"]) - set(common["default_caps"]))
     has_gpu = any(d["container_path"] == vfio_path for d in policy_container.get("devices", []))
     result = []
 
@@ -572,7 +630,7 @@ def mutations(request, policy_container, pd, config):
 
     def vfio_device(number):
         return {"id": f"vfio{number}", "type_": "vfio-pci-gk", "vm_path": "",
-                "container_path": f"{vfio_path}{number}", "options": [f"0000:0{number + 1}:00.0=03/02"]}
+                "container_path": f"{vfio_path}{number}", "options": [f"0000:{number + 1:02x}:00.0=03/02"]}
 
     if not is_sandbox:
         # The sandbox image is not policy-enforced: any io.kubernetes.cri.* annotation is accepted
@@ -617,10 +675,12 @@ def mutations(request, policy_container, pd, config):
         variant("gpu with other device type", lambda r: (r["devices"].clear(),
                                                          r["devices"].append(dict(vfio_device(0), type_="vfio-pci"))))
     else:
-        # The fleet rules let the sandbox and containers advertising VISIBLE_CDI_DEVICES receive a GPU
-        # without a policy device entry; everything else must be refused.
-        manual = is_sandbox or any(re.match(r"^VISIBLE_CDI_DEVICES=(.*:)?nvidia\.com/gpu=", var)
-                                   for var in request["OCI"]["Process"]["Env"])
+        # The sandbox and containers advertising VISIBLE_CDI_DEVICES can receive
+        # a GPU without their own policy device entry if the pod declares a GPU.
+        declared = sum(d["container_path"] == vfio_path for c in pd["containers"] for d in c.get("devices", []))
+        manual = declared > 0 and (
+            is_sandbox or any(re.match(r"^VISIBLE_CDI_DEVICES=(.*:)?nvidia\.com/gpu=", var)
+                              for var in request["OCI"]["Process"]["Env"]))
         variant("gpu via manual rule" if manual else "unexpected gpu",
                 lambda r: r["devices"].append(vfio_device(0)), expected=manual)
         if manual and not is_sandbox:
@@ -628,7 +688,8 @@ def mutations(request, policy_container, pd, config):
                 r["devices"].append(vfio_device(0)),
                 r["OCI"]["Process"].update(Env=[v for v in r["OCI"]["Process"]["Env"]
                                                 if not v.startswith("VISIBLE_CDI_DEVICES=")])))
-        variant("more gpus than the pod declares", lambda r: r["devices"].extend([vfio_device(0), vfio_device(1)]))
+        variant("more gpus than the pod declares",
+                lambda r: r["devices"].extend(vfio_device(n) for n in range(declared + 1)))
     return result
 
 
@@ -812,15 +873,25 @@ def cli(args):
               f"unknown workload(s): {sorted(set(args.ids) - {p['id'] for p in selected})}")
     t.require(selected, "no workloads selected")
     evaluator = None if args.static_only else KataPolicyEvaluator(args.evaluator)
-    reports = []
+    # A reviewed floor change lands before Fleet re-dispatches the workloads it retargets, so
+    # `--all` gates the workloads that are inside the floor and holds the rest back until their
+    # next dispatch. Naming a workload explicitly still requires it to be in the floor.
+    reports, outside_floor = [], []
     for profile in selected:
-        if config["policy"] == "genpolicy":
-            t.require(profile["podvm"] in config["floor"]["podvm_selections"],
-                      f"{profile['id']}: PodVM selection is not in the reviewed admission floor")
+        if config["policy"] == "genpolicy" and profile["podvm"] not in config["floor"]["podvm_selections"]:
+            t.require(args.all, f"{profile['id']}: PodVM selection is not in the reviewed admission floor")
+            outside_floor.append(f"{profile['id']} ({profile['podvm']['profile']} "
+                                 f"{profile['podvm']['version']})")
+            print(f"Held back {profile['id']}: PodVM selection is not in the reviewed admission floor")
+            continue
         raw = t.source_file(root, profile["initdata"]).read_bytes()
         reports.append(admit(raw, profile["id"], config, evaluator, args.static_only))
         print(f"Admitted {profile['id']} ({profile['initdata']})"
               + (" [static checks only]" if args.static_only else ""))
+    if outside_floor:
+        t.require(reports, "no registered workload is inside the reviewed admission floor")
+        print("Outside the reviewed admission floor, awaiting their fleet dispatch: "
+              + ", ".join(outside_floor))
     if args.report:
         t.require(not Path(args.report).exists(), f"output already exists: {args.report}")
         Path(args.report).write_bytes(t.json_bytes(reports))

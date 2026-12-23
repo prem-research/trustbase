@@ -104,6 +104,22 @@ class StaticCheckTests(unittest.TestCase):
         self.assertEqual(report["rules_sha256"], POLICY.rules_sha256)
         self.assertFalse(report["evaluated"])
 
+    def test_declared_gpu_devices(self):
+        vllm = next(i for i, c in enumerate(POLICY.policy_data["containers"]) if a.container_name(c) == "vllm")
+        attestation = next(i for i, c in enumerate(POLICY.policy_data["containers"])
+                           if a.container_name(c) == "attestation")
+        self.assertEqual(a.declared_gpu_devices(RAW), 1)
+        second = with_policy_data(lambda pd: pd["containers"][vllm]["devices"].append(
+            pd["containers"][vllm]["devices"][0]))
+        self.assertEqual(a.declared_gpu_devices(second), 2)
+        shared = with_policy_data(lambda pd: pd["containers"][attestation].update(
+            devices=list(pd["containers"][vllm]["devices"])))
+        self.assertEqual(a.declared_gpu_devices(shared), 2)
+        self.assertEqual(a.declared_gpu_devices(with_policy_data(
+            lambda pd: pd["containers"][vllm].update(devices=[]))), 0)
+        for path in (t.ROOT / "examples/init-data").glob("*.toml"):
+            self.assertIsNone(a.declared_gpu_devices(path.read_bytes()))
+
     def test_mutations_fail_static_checks(self):
         vllm = next(i for i, c in enumerate(POLICY.policy_data["containers"]) if a.container_name(c) == "vllm")
         attestation = next(i for i, c in enumerate(POLICY.policy_data["containers"])
@@ -130,9 +146,6 @@ class StaticCheckTests(unittest.TestCase):
                 {a.NAME_KEY: "debug"}),
             "privileged with another image": lambda pd: pd["containers"][attestation]["OCI"]["Annotations"].update(
                 {a.IMAGE_KEY: "docker.io/vllm/vllm-openai@sha256:" + "1" * 64}),
-            "second gpu": lambda pd: pd["containers"][vllm]["devices"].append(pd["containers"][vllm]["devices"][0]),
-            "gpu on attestation": lambda pd: pd["containers"][attestation].update(
-                devices=list(pd["containers"][vllm]["devices"])),
             "kvm bind": lambda pd: pd["containers"][vllm]["OCI"]["Mounts"].append(
                 {"destination": "/dev/kvm", "source": "/dev/kvm", "type_": "bind", "options": ["rbind", "rw"]}),
             "extra device bind on attestation": lambda pd: pd["containers"][attestation]["OCI"]["Mounts"].append(
@@ -175,6 +188,58 @@ class StaticCheckTests(unittest.TestCase):
         }.items():
             with self.subTest(label=label), self.assertRaisesRegex(t.Error, "static checks failed"):
                 a.admit(raw, QWEN_ID, CONFIG, static_only=True)
+
+    def test_capability_sets_are_checked_as_sets(self):
+        """genpolicy expands a subset into literals, so capability sets are compared as sets."""
+        vllm = next(i for i, c in enumerate(POLICY.policy_data["containers"]) if a.container_name(c) == "vllm")
+        attestation = next(i for i, c in enumerate(POLICY.policy_data["containers"])
+                           if a.container_name(c) == "attestation")
+        default_caps = POLICY.policy_data["common"]["default_caps"]
+        privileged_caps = POLICY.policy_data["common"]["privileged_caps"]
+        without_net_raw = [c for c in default_caps if c != "CAP_NET_RAW"]
+
+        def caps(pd, index, **fields):
+            pd["containers"][index]["OCI"]["Process"]["Capabilities"] = {
+                "Ambient": [], "Bounding": [], "Effective": [], "Inheritable": [], "Permitted": [],
+                **fields}
+
+        def admitted(edit):
+            a.admit(with_policy_data(edit), QWEN_ID, CONFIG, static_only=True)
+
+        # A narrowed subset of the ceiling is less privilege than the default macro.
+        admitted(lambda pd: caps(pd, vllm, Bounding=without_net_raw, Effective=without_net_raw,
+                                 Permitted=without_net_raw))
+        # The declared privileged container may narrow to the exact capabilities it needs.
+        admitted(lambda pd: caps(pd, attestation, Bounding=privileged_caps, Effective=privileged_caps,
+                                 Permitted=privileged_caps))
+
+        for label, edit in {
+            "subset above the default ceiling": lambda pd: caps(
+                pd, vllm, Bounding=default_caps + ["CAP_SYS_ADMIN"],
+                Effective=default_caps + ["CAP_SYS_ADMIN"], Permitted=default_caps + ["CAP_SYS_ADMIN"]),
+            "privileged caps outside the declaration": lambda pd: caps(
+                pd, vllm, Bounding=privileged_caps, Effective=privileged_caps, Permitted=privileged_caps),
+            "ambient capabilities": lambda pd: caps(
+                pd, vllm, Ambient=without_net_raw, Bounding=without_net_raw,
+                Effective=without_net_raw, Permitted=without_net_raw),
+            "inheritable capabilities": lambda pd: caps(
+                pd, vllm, Bounding=without_net_raw, Effective=without_net_raw,
+                Permitted=without_net_raw, Inheritable=without_net_raw),
+            "effective outside permitted": lambda pd: caps(
+                pd, vllm, Bounding=without_net_raw, Effective=without_net_raw,
+                Permitted=without_net_raw[1:]),
+            "permitted outside bounding": lambda pd: caps(
+                pd, vllm, Bounding=without_net_raw[1:], Effective=without_net_raw[1:],
+                Permitted=without_net_raw),
+            "repeated name": lambda pd: caps(
+                pd, vllm, Bounding=without_net_raw, Effective=without_net_raw,
+                Permitted=without_net_raw + without_net_raw[:1]),
+            "macro mixed with literals": lambda pd: caps(
+                pd, vllm, Bounding=["$(default_caps)", "CAP_CHOWN"], Effective=["CAP_CHOWN"],
+                Permitted=["CAP_CHOWN"]),
+        }.items():
+            with self.subTest(label=label), self.assertRaisesRegex(t.Error, "static checks failed"):
+                a.admit(with_policy_data(edit), QWEN_ID, CONFIG, static_only=True)
 
     def test_sample_pattern(self):
         for pattern in ("^vllm-qwen38-27b-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
@@ -276,9 +341,10 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(len(oci["Mounts"]), len(policy["OCI"]["Mounts"]))
             self.assertEqual(len(step.request["storages"]), len(policy["storages"]) + 1)
             self.assertNotIn("$(", json.dumps(step.request))
-            self.assertTrue(set(oci["Process"]["Capabilities"]["Bounding"]) in (
-                set(POLICY.policy_data["common"]["default_caps"]),
-                set(POLICY.policy_data["common"]["privileged_caps"])))
+            bounding = set(oci["Process"]["Capabilities"]["Bounding"])
+            common = POLICY.policy_data["common"]
+            self.assertTrue(bounding <= set(common["default_caps"])
+                            or bounding == set(common["privileged_caps"]))
             self.assertTrue(oci["Root"]["Path"].startswith("/run/kata-containers/"))
             self.assertRegex(annotations[a.SANDBOX_NAME_KEY], policy["OCI"]["Annotations"][a.SANDBOX_NAME_KEY])
         hot = next(s for s in positives if s.request["devices"])
@@ -316,8 +382,19 @@ class ScenarioTests(unittest.TestCase):
 
     def test_cli_static_only(self):
         command = [sys.executable, str(t.ROOT / "trustbase.py"), "admit", "--all", "--static-only"]
-        output = subprocess.check_output(command, text=True)
-        self.assertIn("Admitted qwen38-27b-h100-pcie-1-96g", output)
+        output = subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
+        floor = CONFIG["floor"]["podvm_selections"]
+        for profile in t.validate(t.ROOT)["profiles"]:
+            # A floor change lands before Fleet re-dispatches, so --all admits what is reviewed
+            # and holds the rest back; naming one outside the floor is still an error.
+            if profile["podvm"] in floor:
+                self.assertIn(f"Admitted {profile['id']}", output)
+            else:
+                self.assertIn(f"Held back {profile['id']}", output)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    subprocess.check_output([sys.executable, str(t.ROOT / "trustbase.py"), "admit",
+                                             profile["id"], "--static-only"],
+                                            stderr=subprocess.STDOUT, text=True)
         with self.assertRaises(subprocess.CalledProcessError):
             subprocess.check_output([sys.executable, str(t.ROOT / "trustbase.py"), "admit", "nope", "--static-only"],
                                     stderr=subprocess.STDOUT, text=True)
@@ -334,6 +411,20 @@ class RealEvaluatorTests(unittest.TestCase):
         for scenario in report["scenarios"]:
             self.assertTrue(all(step["error"] is None for step in scenario["steps"]), scenario["name"])
         self.assertGreater(sum(len(s["steps"]) for s in report["scenarios"]), 200)
+
+    def test_cpu_policy_denies_injected_gpus(self):
+        def remove_gpu_devices(pd):
+            for container in pd["containers"]:
+                container["devices"] = []
+
+        raw = with_policy_data(remove_gpu_devices)
+        report = a.admit(raw, QWEN_ID, CONFIG, self.evaluator)
+        denied = [step for scenario in report["scenarios"] for step in scenario["steps"]
+                  if step["label"] == "pause: unexpected gpu"]
+        self.assertEqual(len(denied), 2)
+        for step in denied:
+            self.assertIs(step["expected"], False)
+            self.assertIs(step["allowed"], False)
 
     def test_examples_are_admitted(self):
         manifest = t.validate(t.ROOT / "examples")

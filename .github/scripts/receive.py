@@ -106,12 +106,14 @@ def import_candidate(root, payload, raw):
     """
     root = Path(root)
     ident, digest = payload["workload"], payload["sha256"]
+    # Revocation is permanent for those exact bytes, so answer it first: a floor change or a
+    # malformed payload must never replace "revoked" with an unrelated selection error.
+    t.require(digest not in {entry["sha256"] for entry in t.load_revoked(root)}, "candidate is revoked")
     manifest = t.validate(root)
     config = admission.load_config(root)
     profile = validate_payload(payload, config, manifest)
     t.require(t.sha256(raw) == digest, "candidate bytes do not match the dispatched SHA-256")
     t.initdata(raw, ident)
-    t.require(digest not in {entry["sha256"] for entry in t.load_revoked(root)}, "candidate is revoked")
     target = f"init-data/{digest}.toml"
     path = root / target
     if path.exists() or path.is_symlink():
@@ -147,17 +149,16 @@ def run(command, **kwargs):
 
 
 def next_tag(repository, token):
-    tags = []
-    for page in range(1, 101):
-        batch = t.load_json(api(repository, f"tags?per_page=100&page={page}", token))
-        tags += [item["name"] for item in batch if STABLE_TAG.fullmatch(item["name"])]
-        if len(batch) < 100:
-            break
-    else:
-        raise t.Error("tag pagination limit exceeded")
-    if not tags:
+    """The next stable tag, derived from published releases rather than from tags.
+
+    A release workflow can fail after its tag is pushed but before the release is
+    published, stranding that tag. Deriving from tags would then step past the
+    unreleased version and collide with the stranded tag, so the version is taken
+    from the last published release, which is also what await_predecessor expects.
+    """
+    latest = latest_published_tag(repository, token)
+    if latest is None:
         return "v1.0.0"
-    latest = max(tags, key=lambda name: t.Version(name[1:]))
     version = t.Version(latest[1:])
     return f"v{version.major}.{version.minor}.{version.patch + 1}"
 
@@ -190,6 +191,9 @@ def await_predecessor(timeout=2700, interval=15):
             version = t.Version(latest[1:])
             expected = f"v{version.major}.{version.minor}.{version.patch + 1}"
         if expected == prepared["tag"]:
+            # The predecessor is public, so this tag must still be the one to create.
+            # Compare against tags here: a stranded tag on the same commit would make
+            # publishing fail, and that has to be reported rather than retried.
             t.require(next_tag(repository, os.environ["GH_TOKEN"]) == prepared["tag"],
                       "a different stable tag was created while admission waited")
             return
@@ -221,8 +225,9 @@ def previous_release(root):
     return values.get("previous") or None
 
 
-def publish(root, repository, token, tag, message):
-    git = ["git", "-c", "user.name=trustbase-bot", "-c", "user.email=trustbase-bot@users.noreply.github.com"]
+def publish(root, repository, token, app_slug, tag, message):
+    bot = f"{app_slug}[bot]"
+    git = ["git", "-c", f"user.name={bot}", "-c", f"user.email={bot}@users.noreply.github.com"]
     subprocess.run(git + ["add", "-A", "--", "init-data", "measurements.yaml"], check=True, cwd=root)
     subprocess.run(git + ["commit", "-q", "-m", message], check=True, cwd=root)
     subprocess.run(git + ["tag", tag], check=True, cwd=root)
@@ -307,7 +312,7 @@ def publish_prepared():
     t.require(os.environ["GITHUB_REPOSITORY"] == prepared["repository"] and
               os.environ["GITHUB_SHA"] == prepared["source_sha"],
               "prepared change belongs to a different repository revision")
-    publish(ROOT, prepared["repository"], os.environ["RELEASE_TOKEN"],
+    publish(ROOT, prepared["repository"], os.environ["RELEASE_TOKEN"], os.environ["RELEASE_APP_SLUG"],
             prepared["tag"], prepared["message"])
 
 

@@ -124,9 +124,8 @@ and NVIDIA bundles. Trustbase supports this unified format and retains support
 for older single-bundle CPU catalogs. The selected profile determines the bundle;
 no separate variant field is needed. CPU profiles have `tdx` and `sev` records.
 GPU profiles have a `gpu` block and `sev` records and select the NVIDIA bundle.
-GPU profiles publish SNP references only. Trustbase preserves the declared GPU
-family, platform, GPU count, and NVSwitch count; these labels do not constitute
-GPU hardware attestation.
+PodVM releases after v0.3.18 key every profile's `tdx` records by host processor,
+because the processor's SMBIOS ID is measured into RTMR0.
 
 New PodVM releases never change an existing Trustbase release. Publish another
 Trustbase tag to resolve again. Removing a workload or narrowing its range takes
@@ -189,6 +188,17 @@ so a change to Rego logic needs a reviewed Trustbase pull request while
 headers, the request defaults, and a floor over the sandbox, containers, images,
 capabilities, devices, mounts, and storage records against the accepted values.
 
+A container's capability sets are checked as sets, because genpolicy writes the
+`$(default_caps)` or `$(privileged_caps)` macro only when `securityContext` asks
+for the defaults or for privileged, and the expanded list when it asks for a
+subset. Each set must stay within the container's ceiling, `default_caps` or, for
+a container declared in `floor.privileged_containers`, `privileged_caps`; a
+subset is therefore less privilege than the macro it narrows. `Ambient` and
+`Inheritable` must be empty unless the container is the declared privileged one,
+and the five fields must describe a triple the kernel accepts: `Effective` and
+`Ambient` within `Permitted`, and `Permitted` and `Inheritable` within
+`Bounding`.
+
 The behavioral half replays agent requests through `tools/kata-policy-eval`, a
 small Rust binary that links the kata-agent's own policy and protocol crates at
 the PodVM's Kata revision, so policies are evaluated by the same regorus build
@@ -216,6 +226,11 @@ python trustbase.py admit <workload-id> --report build/admission.json
 ~~~
 
 `--static-only` skips the replay for local iteration; CI never passes it.
+
+A reviewed floor change lands before Fleet re-dispatches the workloads it retargets.
+Until those dispatches arrive, `admit --all` gates the workloads inside the floor,
+prints each registration it holds back, and keeps them out of the next release;
+naming such a workload explicitly is still an error.
 
 ### Revocation
 
@@ -343,8 +358,14 @@ ID, and signing timestamp. This lets the next release introduce `policies.json`
 without changing `v1.0.0` or resetting the chain. CI's predecessor download,
 `package --previous-dist`, and `verify --previous-dist` use this same exception.
 All newly generated releases require the policy assets. Normal `verify --dist`
-continues to reject `v1.0.0`; other historical verification requires the verifier
-for that release format.
+continues to reject `v1.0.0`. Other historical policy-bearing releases remain
+verifiable when their frozen schema bytes exactly match a trusted historical
+profile. That profile also preserves the original flat TDX reference projection
+when reproducing a legacy catalog, and requires the original PodVM schema shape.
+It is selected from the authenticated input archive, not from a release tag,
+self-declared schema URL, or whichever schema happens to accept a document.
+Historical profiles never enter new snapshots; a legacy predecessor does not
+downgrade a newly generated successor.
 
 The catalog follows `schemas/measurements.schema.json` and carries only the
 values a relying party matches against evidence. At `workloads[<id>]`:
@@ -355,8 +376,12 @@ values a relying party matches against evidence. At `workloads[<id>]`:
   replaced definition, plus `not_after`. A relying party accepts it only while
   that timestamp is in the future.
 - `releases` is keyed by the exact PodVM tag. Each entry has an `snp` map from
-  CPU model to the expected SNP `measurement`, and/or a `tdx` object with
-  `mr_td`, `rtmr_0`, `rtmr_1`, and `rtmr_2`.
+  CPU model to the expected SNP `measurement`, and/or a `tdx` map from host
+  processor to `mr_td`, `rtmr_0`, `rtmr_1`, and `rtmr_2`. Evidence must match
+  one processor's record in full. In newly generated catalogs, PodVM releases
+  up to v0.3.18 name no processor, so they have no `tdx` reference. Historical
+  catalogs retain their original flat references under the compatibility
+  profile described above.
 
 Launch configuration, bundle digests, source commits, and upstream catalog
 digests are provenance rather than attestation inputs. They remain available in

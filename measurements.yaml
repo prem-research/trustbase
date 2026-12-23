@@ -1,7 +1,27 @@
 schema_version: 1
 profiles:
 - id: qwen38-27b-h100-pcie-1-96g
-  initdata: init-data/c1db10c3e8b3887a58f8052d4fd6f5bf327a23e45b4e2ec158ba91639412e33c.toml
+  initdata: init-data/c96a24d47f5b08c19ba787bda7429597b7c339e253795d37b35b7005bd42fbbc.toml
   podvm:
     profile: h100-pcie-1-96g
-    version: 0.3.18
+    version: 0.3.21
+- id: diffusiongemma-26b-a4b-h100-pcie-1-96g
+  initdata: init-data/a5966ead0f7fb67a900d688f1cce3c47c9c7e9e5ac7ef916fad6a12072d1f078.toml
+  podvm:
+    profile: h100-pcie-1-96g
+    version: 0.3.21
+- id: dsv41-flash-b200-hgx-8-768g
+  initdata: init-data/4b0a6c194b6653415617fea20220e7ec1dd9f265b08a57796cf0ea6da5520e58.toml
+  podvm:
+    profile: b200-hgx-8-768g
+    version: 0.3.21
+- id: blz-1-h100-pcie-1-96g
+  initdata: init-data/be35dceea752b447bd827b1c36fd6426293b2dd9cb2329da3cfdf481906e1b44.toml
+  podvm:
+    profile: h100-pcie-1-96g
+    version: 0.3.21
+- id: qwen4-35b-a3b-h100-pcie-1-96g
+  initdata: init-data/579115f2ff5036dc1dcd3266f16167f8f695829c77be6a8a56201da2e3853289.toml
+  podvm:
+    profile: h100-pcie-1-96g
+    version: 0.3.21

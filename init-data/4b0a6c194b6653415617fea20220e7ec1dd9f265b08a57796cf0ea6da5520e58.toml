@@ -2,7 +2,7 @@ version = "0.1.0"
 algorithm = "sha384"
 
 [data]
-"id" = "qwen38-27b-h100-pcie-1-96g"
+"id" = "dsv41-flash-b200-hgx-8-768g"
 "policy.rego" = '''
 # Copyright (c) 2023 Microsoft Corporation
 #
@@ -1995,21 +1995,19 @@ policy_data := {
           }
         ],
         "Annotations": {
-          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0",
-          "io.katacontainers.config.hypervisor.cold_plug_vfio": "root-port",
-          "io.katacontainers.config.hypervisor.default_memory": "98304",
-          "io.katacontainers.config.hypervisor.default_vcpus": "8",
+          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0,nvidia.com/pgpu=1,nvidia.com/pgpu=2,nvidia.com/pgpu=3,nvidia.com/pgpu=4,nvidia.com/pgpu=5,nvidia.com/pgpu=6,nvidia.com/pgpu=7",
+          "io.katacontainers.config.hypervisor.default_memory": "786432",
+          "io.katacontainers.config.hypervisor.default_vcpus": "16",
           "io.katacontainers.config.hypervisor.kernel_params": "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1 agent.visible_cdi_devices=true",
-          "io.katacontainers.config.hypervisor.machine_type": "q35",
           "io.katacontainers.pkg.oci.bundle_path": "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$(bundle-id)",
           "io.katacontainers.pkg.oci.container_type": "pod_sandbox",
           "io.kubernetes.cri.container-type": "sandbox",
           "io.kubernetes.cri.sandbox-id": "^[a-z0-9]{64}$",
           "io.kubernetes.cri.sandbox-log-directory": "^/var/log/pods/$(sandbox-namespace)_$(sandbox-name)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "io.kubernetes.cri.sandbox-name": "^vllm-qwen38-27b-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
+          "io.kubernetes.cri.sandbox-name": "^dsv41-flash-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
           "io.kubernetes.cri.sandbox-namespace": "coco-poc",
           "nerdctl/network-namespace": "^/var/run/netns/cni-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-          "org.prem.podvmtype": "h100-pcie-1-96g"
+          "org.prem.podvmtype": "b200-hgx-8-768g"
         },
         "Linux": {
           "Namespaces": [
@@ -2072,47 +2070,59 @@ policy_data := {
             "Username": ""
           },
           "Args": [
-            "vllm",
-            "serve",
-            "--model",
+            "python3",
+            "-u",
+            "-m",
+            "vllm.entrypoints.cc_dual_tp4",
             "/models/model",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8000",
-            "--trust-remote-code",
-            "--served-model-name",
-            "qwen38-27b",
+            "--tokenizer-mode",
+            "deepseek_v41",
+            "--attention-backend",
+            "FLASHMLA_SPARSE_DSV41",
             "--kv-cache-dtype",
-            "fp8",
-            "--gpu-memory-utilization",
-            "0.90",
-            "--max-model-len",
-            "262144",
-            "--max-num-seqs",
-            "128",
-            "--enable-prefix-caching",
-            "--enable-prompt-tokens-details",
-            "--max-num-batched-tokens",
-            "16384",
-            "--reasoning-parser",
-            "qwen3",
-            "--enable-auto-tool-choice",
+            "fp8_ds_mla",
+            "--mm-encoder-tp-mode",
+            "data",
+            "--engram-config",
+            "{\"cpu_offload\":false}",
             "--tool-call-parser",
-            "qwen3_coder",
+            "deepseek_v41",
+            "--enable-auto-tool-choice",
+            "--reasoning-parser",
+            "deepseek_v41",
+            "--enable-force-include-usage",
+            "--enable-prompt-tokens-details",
+            "--served-model-name",
+            "deepseek-v4-1-flash",
+            "--scheduling-policy",
+            "priority",
+            "--disable-custom-all-reduce",
+            "--compilation-config",
+            "{\"mode\":0,\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"pass_config\":{\"fuse_allreduce_rms\":false},\"cudagraph_capture_sizes\":[1,2,4,6,8,12,16,24,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256,272,288,304,320,336,352,368,384,400,416,432,448,464,480,496,512,528,544,560,576,592,608,624,640,656,672,688,704,720,736,752,768,1024,2048,4096,8192],\"max_cudagraph_capture_size\":8192}",
+            "--max-model-len",
+            "1048576",
+            "--max-num-seqs",
+            "64",
             "--speculative-config",
-            "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+            "{\"method\":\"dspark\",\"num_speculative_tokens\":5,\"draft_sample_method\":\"probabilistic\",\"rejection_sample_method\":\"block\",\"enable_adaptive_verification\":false}",
+            "--override-generation-config",
+            "{\"temperature\":1.0,\"top_p\":0.95}",
+            "--cudagraph-metrics",
+            "--allowed-media-domains",
+            "none.invalid"
           ],
           "Env": [
-            "PATH=/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH=/usr/local/cuda/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "NVARCH=x86_64",
-            "NVIDIA_REQUIRE_CUDA=cuda>=12.9 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536 brand=unknown,driver>=550,driver<551 brand=grid,driver>=550,driver<551 brand=tesla,driver>=550,driver<551 brand=nvidia,driver>=550,driver<551 brand=quadro,driver>=550,driver<551 brand=quadrortx,driver>=550,driver<551 brand=nvidiartx,driver>=550,driver<551 brand=vapps,driver>=550,driver<551 brand=vpc,driver>=550,driver<551 brand=vcs,driver>=550,driver<551 brand=vws,driver>=550,driver<551 brand=cloudgaming,driver>=550,driver<551 brand=unknown,driver>=560,driver<561 brand=grid,driver>=560,driver<561 brand=tesla,driver>=560,driver<561 brand=nvidia,driver>=560,driver<561 brand=quadro,driver>=560,driver<561 brand=quadrortx,driver>=560,driver<561 brand=nvidiartx,driver>=560,driver<561 brand=vapps,driver>=560,driver<561 brand=vpc,driver>=560,driver<561 brand=vcs,driver>=560,driver<561 brand=vws,driver>=560,driver<561 brand=cloudgaming,driver>=560,driver<561 brand=unknown,driver>=565,driver<566 brand=grid,driver>=565,driver<566 brand=tesla,driver>=565,driver<566 brand=nvidia,driver>=565,driver<566 brand=quadro,driver>=565,driver<566 brand=quadrortx,driver>=565,driver<566 brand=nvidiartx,driver>=565,driver<566 brand=vapps,driver>=565,driver<566 brand=vpc,driver>=565,driver<566 brand=vcs,driver>=565,driver<566 brand=vws,driver>=565,driver<566 brand=cloudgaming,driver>=565,driver<566 brand=unknown,driver>=570,driver<571 brand=grid,driver>=570,driver<571 brand=tesla,driver>=570,driver<571 brand=nvidia,driver>=570,driver<571 brand=quadro,driver>=570,driver<571 brand=quadrortx,driver>=570,driver<571 brand=nvidiartx,driver>=570,driver<571 brand=vapps,driver>=570,driver<571 brand=vpc,driver>=570,driver<571 brand=vcs,driver>=570,driver<571 brand=vws,driver>=570,driver<571 brand=cloudgaming,driver>=570,driver<571",
-            "NV_CUDA_CUDART_VERSION=12.9.79-1",
-            "CUDA_VERSION=12.9.1",
-            "LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64",
+            "NVIDIA_REQUIRE_CUDA=cuda>=13.0 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536 brand=unknown,driver>=550,driver<551 brand=grid,driver>=550,driver<551 brand=tesla,driver>=550,driver<551 brand=nvidia,driver>=550,driver<551 brand=quadro,driver>=550,driver<551 brand=quadrortx,driver>=550,driver<551 brand=nvidiartx,driver>=550,driver<551 brand=vapps,driver>=550,driver<551 brand=vpc,driver>=550,driver<551 brand=vcs,driver>=550,driver<551 brand=vws,driver>=550,driver<551 brand=cloudgaming,driver>=550,driver<551 brand=unknown,driver>=565,driver<566 brand=grid,driver>=565,driver<566 brand=tesla,driver>=565,driver<566 brand=nvidia,driver>=565,driver<566 brand=quadro,driver>=565,driver<566 brand=quadrortx,driver>=565,driver<566 brand=nvidiartx,driver>=565,driver<566 brand=vapps,driver>=565,driver<566 brand=vpc,driver>=565,driver<566 brand=vcs,driver>=565,driver<566 brand=vws,driver>=565,driver<566 brand=cloudgaming,driver>=565,driver<566 brand=unknown,driver>=570,driver<571 brand=grid,driver>=570,driver<571 brand=tesla,driver>=570,driver<571 brand=nvidia,driver>=570,driver<571 brand=quadro,driver>=570,driver<571 brand=quadrortx,driver>=570,driver<571 brand=nvidiartx,driver>=570,driver<571 brand=vapps,driver>=570,driver<571 brand=vpc,driver>=570,driver<571 brand=vcs,driver>=570,driver<571 brand=vws,driver>=570,driver<571 brand=cloudgaming,driver>=570,driver<571 brand=unknown,driver>=575,driver<576 brand=grid,driver>=575,driver<576 brand=tesla,driver>=575,driver<576 brand=nvidia,driver>=575,driver<576 brand=quadro,driver>=575,driver<576 brand=quadrortx,driver>=575,driver<576 brand=nvidiartx,driver>=575,driver<576 brand=vapps,driver>=575,driver<576 brand=vpc,driver>=575,driver<576 brand=vcs,driver>=575,driver<576 brand=vws,driver>=575,driver<576 brand=cloudgaming,driver>=575,driver<576",
+            "NV_CUDA_CUDART_VERSION=13.0.96-1",
+            "CUDA_VERSION=13.0.2",
+            "LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64",
             "NVIDIA_VISIBLE_DEVICES=all",
             "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
             "DEBIAN_FRONTEND=noninteractive",
+            "CUDA_HOME=/usr/local/cuda",
+            "CRIU_CUDA_PLUGIN_DIR=/usr/local/lib/criu",
             "UV_HTTP_TIMEOUT=500",
             "UV_INDEX_STRATEGY=unsafe-best-match",
             "UV_LINK_MODE=copy",
@@ -2122,29 +2132,81 @@ policy_data := {
             "VLLM_ENABLE_CUDA_COMPATIBILITY=0",
             "TORCH_CUDA_ARCH_LIST=7.5 8.0 8.6 8.9 9.0 10.0 12.0",
             "VLLM_USAGE_SOURCE=production-docker-image",
-            "VLLM_BUILD_COMMIT=2cf0a6915ce544dc493a0990f2ea38d81601128a",
+            "VLLM_BUILD_COMMIT=db9527a46873454610df6dbedf79a36d6bf1a7f6",
             "VLLM_BUILD_PIPELINE=019d130e-464e-4ff7-b84b-492992c0c06b",
-            "VLLM_BUILD_URL=https://buildkite.com/vllm/release-v2/builds/5584",
-            "VLLM_IMAGE_TAG=vllm/vllm-openai:v0.28.0-cu129-ubuntu2404",
+            "VLLM_BUILD_URL=https://buildkite.com/vllm/release-v2/builds/7746",
+            "VLLM_IMAGE_TAG=vllm/vllm-openai:v0.31.0",
+            "PATCH_NIGHTLY_AS=",
             "HOSTNAME=$(host-name)",
-            "PYTORCH_ALLOC_CONF=expandable_segments:True",
-            "TRITON_CACHE_DIR=/tmp/triton",
-            "TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor",
-            "NUMBA_CACHE_DIR=/tmp/numba",
-            "HF_HUB_OFFLINE=1"
+            "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False",
+            "VLLM_ALLREDUCE_USE_SYMM_MEM=0",
+            "VLLM_ALLREDUCE_USE_FLASHINFER=0",
+            "FLASHINFER_NO_DOWNLOAD=1",
+            "FLASHINFER_AUTOTUNE_TIMER=globaltimer",
+            "VLLM_ENGINE_READY_TIMEOUT_S=21600",
+            "VLLM_CC_DEFER_OUTPUT_COPY=1",
+            "VLLM_CC_CACHE_SAMPLING_METADATA=1",
+            "VLLM_CC_CACHE_READONLY_METADATA=1",
+            "VLLM_CC_CACHE_IDX_MAPPING=1",
+            "VLLM_CC_REUSE_AUTOTUNE_CACHE=1",
+            "VLLM_CC_PREACCEPT_MEMORY=1",
+            "VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR=/opt/vllm-cc/autotune-configs",
+            "VLLM_WORKER_MULTIPROC_METHOD=spawn",
+            "VLLM_USE_BREAKABLE_CUDAGRAPH=1",
+            "NCCL_SOCKET_IFNAME=lo",
+            "GLOO_SOCKET_IFNAME=lo",
+            "HF_HUB_OFFLINE=1",
+            "VLLM_NO_USAGE_STATS=1",
+            "VLLM_MEDIA_URL_ALLOW_REDIRECTS=0"
           ],
           "Cwd": "/vllm-workspace",
           "Capabilities": {
             "Ambient": [],
             "Bounding": [
-              "$(default_caps)"
+              "CAP_CHOWN",
+              "CAP_DAC_OVERRIDE",
+              "CAP_FSETID",
+              "CAP_FOWNER",
+              "CAP_MKNOD",
+              "CAP_SETGID",
+              "CAP_SETUID",
+              "CAP_SETFCAP",
+              "CAP_SETPCAP",
+              "CAP_NET_BIND_SERVICE",
+              "CAP_SYS_CHROOT",
+              "CAP_KILL",
+              "CAP_AUDIT_WRITE"
             ],
             "Effective": [
-              "$(default_caps)"
+              "CAP_CHOWN",
+              "CAP_DAC_OVERRIDE",
+              "CAP_FSETID",
+              "CAP_FOWNER",
+              "CAP_MKNOD",
+              "CAP_SETGID",
+              "CAP_SETUID",
+              "CAP_SETFCAP",
+              "CAP_SETPCAP",
+              "CAP_NET_BIND_SERVICE",
+              "CAP_SYS_CHROOT",
+              "CAP_KILL",
+              "CAP_AUDIT_WRITE"
             ],
             "Inheritable": [],
             "Permitted": [
-              "$(default_caps)"
+              "CAP_CHOWN",
+              "CAP_DAC_OVERRIDE",
+              "CAP_FSETID",
+              "CAP_FOWNER",
+              "CAP_MKNOD",
+              "CAP_SETGID",
+              "CAP_SETUID",
+              "CAP_SETFCAP",
+              "CAP_SETPCAP",
+              "CAP_NET_BIND_SERVICE",
+              "CAP_SYS_CHROOT",
+              "CAP_KILL",
+              "CAP_AUDIT_WRITE"
             ]
           },
           "NoNewPrivileges": false
@@ -2300,8 +2362,58 @@ policy_data := {
             ]
           },
           {
-            "destination": "/dev/shm",
-            "source": "^/run/kata-containers/sandbox/ephemeral/shm$",
+            "destination": "/root/.cache",
+            "source": "",
+            "type_": "bind",
+            "options": [
+              "rbind",
+              "rprivate",
+              "rw"
+            ]
+          },
+          {
+            "destination": "/root/.tilelang",
+            "source": "",
+            "type_": "bind",
+            "options": [
+              "rbind",
+              "rprivate",
+              "rw"
+            ]
+          },
+          {
+            "destination": "/root/.config",
+            "source": "",
+            "type_": "bind",
+            "options": [
+              "rbind",
+              "rprivate",
+              "rw"
+            ]
+          },
+          {
+            "destination": "/root/.nv",
+            "source": "",
+            "type_": "bind",
+            "options": [
+              "rbind",
+              "rprivate",
+              "rw"
+            ]
+          },
+          {
+            "destination": "/root/.humming",
+            "source": "",
+            "type_": "bind",
+            "options": [
+              "rbind",
+              "rprivate",
+              "rw"
+            ]
+          },
+          {
+            "destination": "/root/.triton",
+            "source": "",
             "type_": "bind",
             "options": [
               "rbind",
@@ -2320,18 +2432,8 @@ policy_data := {
             ]
           },
           {
-            "destination": "/root/.cache",
-            "source": "",
-            "type_": "bind",
-            "options": [
-              "rbind",
-              "rprivate",
-              "rw"
-            ]
-          },
-          {
-            "destination": "/root/.tensorrt_llm",
-            "source": "",
+            "destination": "/dev/shm",
+            "source": "^/run/kata-containers/sandbox/ephemeral/shm$",
             "type_": "bind",
             "options": [
               "rbind",
@@ -2341,21 +2443,19 @@ policy_data := {
           }
         ],
         "Annotations": {
-          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0",
-          "io.katacontainers.config.hypervisor.cold_plug_vfio": "root-port",
-          "io.katacontainers.config.hypervisor.default_memory": "98304",
-          "io.katacontainers.config.hypervisor.default_vcpus": "8",
+          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0,nvidia.com/pgpu=1,nvidia.com/pgpu=2,nvidia.com/pgpu=3,nvidia.com/pgpu=4,nvidia.com/pgpu=5,nvidia.com/pgpu=6,nvidia.com/pgpu=7",
+          "io.katacontainers.config.hypervisor.default_memory": "786432",
+          "io.katacontainers.config.hypervisor.default_vcpus": "16",
           "io.katacontainers.config.hypervisor.kernel_params": "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1 agent.visible_cdi_devices=true",
-          "io.katacontainers.config.hypervisor.machine_type": "q35",
           "io.katacontainers.pkg.oci.bundle_path": "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$(bundle-id)",
           "io.katacontainers.pkg.oci.container_type": "pod_container",
           "io.kubernetes.cri.container-name": "vllm",
           "io.kubernetes.cri.container-type": "container",
-          "io.kubernetes.cri.image-name": "vllm/vllm-openai:v0.28.0-cu129-ubuntu2404@sha256:56b291b6179fe5e6e6ad5c509d362e745280ccdbe81ecbc0f5155b1cab0ebfc5",
+          "io.kubernetes.cri.image-name": "ghcr.io/prem-research/vllm-patches:0.31.0-cc-b59c79fe5543b126060f6521b1c334a5d4ed22d31ec06b7569de4975dd82a31f@sha256:aefbab80bec66eab11b51d4bc3a167065cee977a7440c4254e2cd90d3a7f0707",
           "io.kubernetes.cri.sandbox-id": "^[a-z0-9]{64}$",
-          "io.kubernetes.cri.sandbox-name": "^vllm-qwen38-27b-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
+          "io.kubernetes.cri.sandbox-name": "^dsv41-flash-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
           "io.kubernetes.cri.sandbox-namespace": "coco-poc",
-          "org.prem.podvmtype": "h100-pcie-1-96g"
+          "org.prem.podvmtype": "b200-hgx-8-768g"
         },
         "Linux": {
           "Namespaces": [
@@ -2400,6 +2500,97 @@ policy_data := {
       },
       "storages": [
         {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
+          "driver": "",
+          "driver_options": [
+            "encryption_key=ephemeral",
+            "create_filesystem"
+          ],
+          "source": "",
+          "fstype": "ext4",
+          "options": [],
+          "mount_point": "$(spath)/$(b64_device_id)",
+          "fs_group": null,
+          "shared": true
+        },
+        {
           "driver": "ephemeral",
           "driver_options": [],
           "source": "tmpfs",
@@ -2408,45 +2599,6 @@ policy_data := {
           "mount_point": "^/run/kata-containers/sandbox/ephemeral/shm$",
           "fs_group": null,
           "shared": false
-        },
-        {
-          "driver": "",
-          "driver_options": [
-            "encryption_key=ephemeral",
-            "create_filesystem"
-          ],
-          "source": "",
-          "fstype": "ext4",
-          "options": [],
-          "mount_point": "$(spath)/$(b64_device_id)",
-          "fs_group": null,
-          "shared": true
-        },
-        {
-          "driver": "",
-          "driver_options": [
-            "encryption_key=ephemeral",
-            "create_filesystem"
-          ],
-          "source": "",
-          "fstype": "ext4",
-          "options": [],
-          "mount_point": "$(spath)/$(b64_device_id)",
-          "fs_group": null,
-          "shared": true
-        },
-        {
-          "driver": "",
-          "driver_options": [
-            "encryption_key=ephemeral",
-            "create_filesystem"
-          ],
-          "source": "",
-          "fstype": "ext4",
-          "options": [],
-          "mount_point": "$(spath)/$(b64_device_id)",
-          "fs_group": null,
-          "shared": true
         },
         {
           "driver": "",
@@ -2464,6 +2616,55 @@ policy_data := {
         }
       ],
       "devices": [
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
+        {
+          "id": "",
+          "type_": "vfio-pci-gk",
+          "vm_path": "",
+          "container_path": "/dev/vfio/devices/vfio",
+          "options": []
+        },
         {
           "id": "",
           "type_": "vfio-pci-gk",
@@ -2664,8 +2865,8 @@ policy_data := {
             ]
           },
           {
-            "destination": "/dev/sev-guest",
-            "source": "/dev/sev-guest",
+            "destination": "/dev/tdx-guest",
+            "source": "/dev/tdx_guest",
             "type_": "bind",
             "options": [
               "rbind",
@@ -2675,21 +2876,19 @@ policy_data := {
           }
         ],
         "Annotations": {
-          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0",
-          "io.katacontainers.config.hypervisor.cold_plug_vfio": "root-port",
-          "io.katacontainers.config.hypervisor.default_memory": "98304",
-          "io.katacontainers.config.hypervisor.default_vcpus": "8",
+          "cdi.k8s.io/gpu": "nvidia.com/pgpu=0,nvidia.com/pgpu=1,nvidia.com/pgpu=2,nvidia.com/pgpu=3,nvidia.com/pgpu=4,nvidia.com/pgpu=5,nvidia.com/pgpu=6,nvidia.com/pgpu=7",
+          "io.katacontainers.config.hypervisor.default_memory": "786432",
+          "io.katacontainers.config.hypervisor.default_vcpus": "16",
           "io.katacontainers.config.hypervisor.kernel_params": "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1 agent.visible_cdi_devices=true",
-          "io.katacontainers.config.hypervisor.machine_type": "q35",
           "io.katacontainers.pkg.oci.bundle_path": "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$(bundle-id)",
           "io.katacontainers.pkg.oci.container_type": "pod_container",
           "io.kubernetes.cri.container-name": "attestation",
           "io.kubernetes.cri.container-type": "container",
           "io.kubernetes.cri.image-name": "ghcr.io/prem-research/reticle:7e9ddac@sha256:32a7c93f75be41900db00891beb0a6e8be5241513e76157a53e5c3f918c7665e",
           "io.kubernetes.cri.sandbox-id": "^[a-z0-9]{64}$",
-          "io.kubernetes.cri.sandbox-name": "^vllm-qwen38-27b-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
+          "io.kubernetes.cri.sandbox-name": "^dsv41-flash-[bcdfghjklmnpqrstvwxz2456789]+-[bcdfghjklmnpqrstvwxz2456789]+$",
           "io.kubernetes.cri.sandbox-namespace": "coco-poc",
-          "org.prem.podvmtype": "h100-pcie-1-96g"
+          "org.prem.podvmtype": "b200-hgx-8-768g"
         },
         "Linux": {
           "Namespaces": [
@@ -2898,9 +3097,47 @@ policy_data := {
 "model-mounts.json" = '''
 [
   {
-    "modelid": "Qwen/Qwen3.8-27B-FP8@017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+    "modelid": "deepseek-ai/DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522",
     "mount_path": "/models/model",
-    "info": "e7cec31fdaaec82c8b489f56d0baf61fa132a9c90df716a6f7a1f20486611fe9_30890065920_07074027-62a4-548d-bbf6-3ba2f85aa868"
+    "info": "d2b0094ccfd245d703bb5e0317ed1c34be39277ce1e3b5fc873654e63f5c5b5b_510311346176_d1a38883-3ec5-5007-bc6f-7f73654f49b8"
   }
 ]
+'''
+"cdh.toml" = '''
+[kbc]
+name = "offline_fs_kbc"
+
+[image]
+[[image.registry_config.registry]]
+prefix = "ghcr.io"
+location = "ghcr.io"
+
+[[image.registry_config.registry.mirror]]
+location = "registry-mirror.coco-system.svc.cluster.local:5000"
+insecure = true
+'''
+"network-policy.json" = '''
+{
+  "version": 1,
+  "containers": {
+    "vllm": {
+      "mode": "loopback-only",
+      "service_ports": [
+        "8001/tcp"
+      ]
+    },
+    "attestation": {
+      "mode": "egress-allowlist",
+      "service_ports": [
+        "8081/tcp"
+      ],
+      "dns_allow": [
+        "nras.attestation.nvidia.com"
+      ],
+      "port_allow": [
+        "443/tcp"
+      ]
+    }
+  }
+}
 '''
