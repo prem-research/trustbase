@@ -75,7 +75,7 @@ test_azure_tdx_passes_the_manifest_and_quote_body if {
 		"mrconfigid": snp.measurement,
 		"rtmr": [snp.measurement, snp.measurement, snp.measurement, snp.measurement],
 		"tee_tcb_svn": [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-		"seamsttributes": [0, 0, 0, 0, 0, 0, 0, 0],
+		"seamattributes": [0, 0, 0, 0, 0, 0, 0, 0],
 		"tdattributes": [0, 0, 0, 0, 0, 0, 0, 0],
 		"xfam": [0, 0, 0, 0, 0, 0, 0, 0],
 		"mrsignerseam": data.tdx.zero_measurement,
