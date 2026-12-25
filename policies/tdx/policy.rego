@@ -1,6 +1,7 @@
-# Client::attest_quote supplies {manifest: PodManifest, claims: TdxQuoteBody}
-# after Rust verifies the quote and its manifest-bound nonce. Hardware fields
-# live under input.claims; the `seamsttributes` spelling matches the Rust type.
+# Client::attest_quote supplies {manifest, claims} after Rust verifies the quote
+# and its manifest-bound nonce. Quote body fields live directly under input.claims;
+# newer clients also supply verified qe_identity and tcb_info collateral there.
+# The `seamsttributes` spelling matches the Rust type.
 # PodManifest has no tee_type; Client::attest selects this policy for TDX.
 #
 # ClientBuilder loads https://trustbase.prem.io/measurements.json into
@@ -19,6 +20,9 @@ reference := workload.releases[input.manifest.podvm_version].tdx
 # Platform baseline retained from the original demo. Tune these independently
 # of workload measurements for the platforms your deployment supports.
 tee_tcb_svn_min := [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+# Intel TDX standard collateral served by Prem PCCS uses evaluation data number 20.
+tcb_evaluation_data_number_min := 20
 tdattributes_allowed := [0, 0, 0, 16, 0, 0, 0, 0]
 xfam_allowed := [231, 2, 6, 0, 0, 0, 0, 0]
 zero_measurement := "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
@@ -31,12 +35,33 @@ allow if {
 	measurements_match
 	debug_disabled
 	svn_at_least(tee_tcb_svn_min, input.claims.tee_tcb_svn)
+	collateral_evaluation_numbers_ok
 	input.claims.seamsttributes == [0, 0, 0, 0, 0, 0, 0, 0]
 	hex_equal(zero_measurement, input.claims.mrsignerseam)
 	hex_equal(zero_measurement, input.claims.mrowner)
 	hex_equal(zero_measurement, input.claims.mrownerconfig)
 	bytes_within_mask(tdattributes_allowed, input.claims.tdattributes)
 	bytes_within_mask(xfam_allowed, input.claims.xfam)
+}
+
+# Legacy Reticle clients supplied neither collateral object. Once either key
+# appears, both verified objects must provide a valid evaluation data number.
+collateral_evaluation_numbers_ok if {
+	is_object(input.claims)
+	keys := object.keys(input.claims)
+	not "qe_identity" in keys
+	not "tcb_info" in keys
+}
+
+collateral_evaluation_numbers_ok if {
+	evaluation_number_at_least_minimum(input.claims.qe_identity.tcbEvaluationDataNumber)
+	evaluation_number_at_least_minimum(input.claims.tcb_info.tcbEvaluationDataNumber)
+}
+
+evaluation_number_at_least_minimum(number) if {
+	is_number(number)
+	number >= tcb_evaluation_data_number_min
+	floor(number) == number
 }
 
 # References are keyed by host processor; one record must match in full.
