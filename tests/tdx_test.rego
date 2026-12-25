@@ -27,7 +27,7 @@ catalog := {
 
 quote_body := {
 	"tee_tcb_svn": [7, 3, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-	"seamsttributes": [0, 0, 0, 0, 0, 0, 0, 0],
+	"seamattributes": [0, 0, 0, 0, 0, 0, 0, 0],
 	"tdattributes": [0, 0, 0, 16, 0, 0, 0, 0],
 	"xfam": [231, 2, 6, 0, 0, 0, 0, 0],
 	"mrsignerseam": zero_measurement,
