@@ -5,9 +5,9 @@ import rego.v1
 default allow := false
 
 allow if {
-	pcr_bank_ok
-	tpm_evidence_ok
-	runtime_claims_ok
+	pcr_bank_ok with input as input.claims
+	tpm_evidence_ok with input as input.claims
+	runtime_claims_ok with input as input.claims
 	hardware_claims_ok
 }
 
@@ -86,14 +86,20 @@ vm_config_ok if {
 	cfg.vmUniqueId != ""
 }
 
+# Pass the workload and release along so the CPU policy can check the expiry
+# and revocation status of the Init-Data matched by the hardware report.
 hardware_claims_ok if {
-	input.hardware_claims.type == "Sev"
-	is_object(input.hardware_claims.report)
-	data.sev.allow with input as input.hardware_claims.report
+	hardware := input.claims.hardware_claims
+	hardware.type == "Sev"
+	is_object(hardware.report)
+	cpu_input := {"manifest": input.manifest, "claims": hardware.report}
+	data.sev.allow with input as cpu_input
 }
 
 hardware_claims_ok if {
-	input.hardware_claims.type == "Tdx"
-	is_object(input.hardware_claims.report)
-	data.tdx.allow with input as input.hardware_claims.report
+	hardware := input.claims.hardware_claims
+	hardware.type == "Tdx"
+	is_object(hardware.report)
+	cpu_input := {"manifest": input.manifest, "claims": hardware.report}
+	data.tdx.allow with input as cpu_input
 }
