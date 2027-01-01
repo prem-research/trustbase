@@ -5,7 +5,8 @@
 #
 # ClientBuilder loads https://trustbase.prem.io/measurements.json into
 # data.measurements. Require the named workload/release and its TDX
-# measurements; missing references and revoked Init-Data deny access.
+# measurements; missing references and revoked Init-Data deny access. Previous
+# Init-Data remains eligible only during its rotation window.
 # The manifest selects reference values, while the quote must prove a match.
 # This admits any matching workload/release in the catalog. Add an explicit
 # workload/version allowlist if the caller requires a narrower selection.
@@ -27,7 +28,7 @@ default allow := false
 
 allow if {
 	data.measurements.schema_version == 1
-	initdata_not_revoked
+	initdata_not_revoked(matched_initdata.sha256)
 	measurements_match
 	debug_disabled
 	svn_at_least(tee_tcb_svn_min, input.claims.tee_tcb_svn)
@@ -49,20 +50,29 @@ measurements_match if {
 	hex_equal(expected.rtmr_0, input.claims.rtmr[0])
 	hex_equal(expected.rtmr_1, input.claims.rtmr[1])
 	hex_equal(expected.rtmr_2, input.claims.rtmr[2])
+}
 
-	# Bind the selected workload's init-data to the measured configuration.
-	hex_equal(workload.initdata.mr_config_id, input.claims.mrconfigid)
+# Prefer the current entry if both entries match the measured configuration.
+matched_initdata := current if {
+	current := workload.initdata
+	hex_equal(current.mr_config_id, input.claims.mrconfigid)
+} else := previous if {
+	previous := workload.initdata.previous
+	hex_equal(previous.mr_config_id, input.claims.mrconfigid)
+	is_string(previous.not_after)
+	regex.match(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`, previous.not_after)
+	time.now_ns() < time.parse_rfc3339_ns(previous.not_after)
 }
 
 # Revocations identify Init-Data by digest, even if registered under another ID.
 # Rust omits an empty revoked list when serializing the catalog into Rego.
-initdata_not_revoked if {
-	hex_string(workload.initdata.sha256, 64)
+initdata_not_revoked(digest) if {
+	hex_string(digest, 64)
 	revoked := object.get(data.measurements, "revoked", [])
 	is_array(revoked)
 	every entry in revoked {
 		hex_string(entry.sha256, 64)
-		lower(entry.sha256) != lower(workload.initdata.sha256)
+		lower(entry.sha256) != lower(digest)
 	}
 }
 

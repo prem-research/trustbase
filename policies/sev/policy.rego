@@ -6,6 +6,7 @@
 # ClientBuilder loads https://trustbase.prem.io/measurements.json into
 # data.measurements. Require both the launch measurement for the selected
 # workload/release and the same workload's non-revoked Init-Data host_data.
+# Previous Init-Data remains eligible only during its rotation window.
 package sev
 
 import rego.v1
@@ -17,11 +18,10 @@ default allow := false
 
 allow if {
 	data.measurements.schema_version == 1
-	initdata_not_revoked
+	initdata_not_revoked(matched_initdata.sha256)
 	input.claims.vmpl == 1
 	input.claims.policy.debug_allowed == false
 	input.claims.policy.migrate_ma_allowed == false
-	hex_equal(workload.initdata.host_data, input.claims.host_data, 64)
 	measurement_matches
 }
 
@@ -33,16 +33,28 @@ measurement_matches if {
 	hex_equal(expected, input.claims.measurement, 96)
 }
 
+# Prefer the current entry if both entries match the measured host data.
+matched_initdata := current if {
+	current := workload.initdata
+	hex_equal(current.host_data, input.claims.host_data, 64)
+} else := previous if {
+	previous := workload.initdata.previous
+	hex_equal(previous.host_data, input.claims.host_data, 64)
+	is_string(previous.not_after)
+	regex.match(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`, previous.not_after)
+	time.now_ns() < time.parse_rfc3339_ns(previous.not_after)
+}
+
 # Revocations identify Init-Data by digest, even if registered under another ID.
 # Rust omits an empty revoked list when serializing the catalog into Rego.
 # Reject malformed lists or digests instead of silently skipping entries.
-initdata_not_revoked if {
-	hex_string(workload.initdata.sha256, 64)
+initdata_not_revoked(digest) if {
+	hex_string(digest, 64)
 	revoked := object.get(data.measurements, "revoked", [])
 	is_array(revoked)
 	every entry in revoked {
 		hex_string(entry.sha256, 64)
-		lower(entry.sha256) != lower(workload.initdata.sha256)
+		lower(entry.sha256) != lower(digest)
 	}
 }
 

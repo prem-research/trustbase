@@ -7,9 +7,9 @@
 # and its manifest binding have already passed before this evaluation.
 #
 # The measurements catalog contains CPU launch and Init-Data references, not
-# GPU golden values or an expected GPU inventory. CPU policy must enforce those
-# measurements; here require a known workload/release and non-revoked Init-Data,
-# then appraise NVIDIA's signed results for every GPU.
+# GPU golden values or an expected GPU inventory. The CPU policy checks the
+# attested Init-Data, including its expiry and revocation status. Here require
+# a known workload/release and appraise NVIDIA's signed results for every GPU.
 package nvidia
 
 import rego.v1
@@ -21,7 +21,6 @@ default allow := false
 allow if {
 	data.measurements.schema_version == 1
 	is_object(workload.releases[input.manifest.podvm_version])
-	initdata_not_revoked
 	input.claims.overall_claims["x-nvidia-ver"] == "3.0"
 	input.claims.overall_claims["x-nvidia-overall-att-result"] == true
 	is_object(input.claims.gpu_claims)
@@ -38,24 +37,6 @@ allow if {
 	# A detached token repeated under different submodule IDs is not another GPU.
 	ueids := {gpu.ueid | some gpu in input.claims.gpu_claims}
 	count(ueids) == count(input.claims.gpu_claims)
-}
-
-# Match CPU policies: revocations apply by Init-Data digest, including aliases.
-# Rust omits an empty revoked list. Malformed lists or digests deny access.
-initdata_not_revoked if {
-	hex_string(workload.initdata.sha256, 64)
-	revoked := object.get(data.measurements, "revoked", [])
-	is_array(revoked)
-	every entry in revoked {
-		hex_string(entry.sha256, 64)
-		lower(entry.sha256) != lower(workload.initdata.sha256)
-	}
-}
-
-hex_string(value, length) if {
-	is_string(value)
-	count(value) == length
-	regex.match("^[0-9a-fA-F]+$", value)
 }
 
 gpu_allowed(gpu) if {
@@ -107,5 +88,4 @@ cert_chain_allowed(chain) if {
 # driver, and VBIOS. Add deployment-specific allowlists and expected GPU IDs or
 # counts if needed. GPU absence bypasses this policy in Client::attest; callers
 # requiring GPUs must also require the NVIDIA module in the attestation result.
-# Catalog revocations use the snapshot fetched at ClientBuilder::build, and
-# certificate status is NVIDIA's signed appraisal, not a fresh OCSP query here.
+# Certificate status is NVIDIA's signed appraisal, not a fresh OCSP query here.
