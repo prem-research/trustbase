@@ -14,6 +14,7 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import admission as a
@@ -747,6 +748,29 @@ class PackagingTests(Workspace):
                              set(upstream(tag)["profiles"]["h100-pcie-1-96g"]["sev"]))
         with self.assertRaisesRegex(t.Error, "output already exists"):
             t.package(inputs, self.base / "dist1", RELEASE)
+
+    def test_reproducibility_holds_across_zlib_builds(self):
+        def regzip(header, tar, level):
+            deflate = zlib.compressobj(level, zlib.DEFLATED, -15)
+            return (header + deflate.compress(tar) + deflate.flush()
+                    + zlib.crc32(tar).to_bytes(4, "little") + (len(tar) % 2**32).to_bytes(4, "little"))
+
+        inputs = self.snapshot()
+        dist = self.base / "dist"
+        archive = dist / t.archive_name(RELEASE)
+        with patch.object(t, "verify_attestation"):
+            t.package(inputs, dist, RELEASE)
+            packed = archive.read_bytes()
+            tar = gzip.decompress(packed)
+            # zlib-ng writes other deflate bytes for the same tar stream.
+            archive.write_bytes(regzip(packed[:10], tar, 1))
+            self.assertNotEqual(archive.read_bytes(), packed)
+            t.verify_package(dist)
+            for data in (packed[:4] + bytes([1, 0, 0, 0]) + packed[8:],
+                         regzip(packed[:10], tar + bytes(1024), 9)):
+                archive.write_bytes(data)
+                with self.assertRaisesRegex(t.Error, "not reproducibly packaged"):
+                    t.verify_package(dist)
 
     def test_every_current_profile_preserves_measurements(self):
         manifest = t.validate(self.root)
