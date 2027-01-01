@@ -23,6 +23,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 import jsonschema
 from semantic_version import NpmSpec, Version
@@ -757,6 +758,17 @@ def archive_bytes(inputs):
     return output.getvalue()
 
 
+def same_archive(packed, published):
+    """Same gzip header and tar stream. Deflate bytes depend on the zlib build (zlib-ng)."""
+    expected = gzip.decompress(packed)
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(published)) as stream:
+            actual = stream.read(len(expected) + 1)
+    except (OSError, EOFError, zlib.error):
+        return False
+    return packed[:10] == published[:10] and actual == expected
+
+
 def archive_name(release):
     return f"trustbase-inputs-{release['version']}.tar.gz"
 
@@ -955,7 +967,7 @@ def verify_package(dist, trusted_root=None, require_workloads=False, require_pro
                 referenced.add(initdata_entry["previous"]["sha256"])
         require(not revoked & referenced, "revoked Init-Data is still referenced by the catalog")
         require(json_bytes(expected) == raw_catalog, "catalog differs from frozen inputs")
-        require(sha256(archive_bytes(inputs)) == hash_file(dist / archive),
+        require(same_archive(archive_bytes(inputs), (dist / archive).read_bytes()),
                 "input archive is not reproducibly packaged")
     if previous_dist is not None:
         verify_chain(result, previous_dist, trusted_root)
