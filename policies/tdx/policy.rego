@@ -35,13 +35,18 @@ allow if {
 	debug_disabled
 	svn_at_least(tee_tcb_svn_min, input.claims.tee_tcb_svn)
 	collateral_evaluation_numbers_ok
-	input.claims.seamattributes == [0, 0, 0, 0, 0, 0, 0, 0]
+	seam_attributes_zero
 	hex_equal(zero_measurement, input.claims.mrsignerseam)
 	hex_equal(zero_measurement, input.claims.mrowner)
 	hex_equal(zero_measurement, input.claims.mrownerconfig)
 	bytes_within_mask(tdattributes_allowed, input.claims.tdattributes)
 	bytes_within_mask(xfam_allowed, input.claims.xfam)
 }
+
+# @premai/reticle 0.6.2 on npm still spells it seamsttributes.
+seam_attributes_zero if input.claims.seamattributes == [0, 0, 0, 0, 0, 0, 0, 0]
+
+seam_attributes_zero if input.claims.seamsttributes == [0, 0, 0, 0, 0, 0, 0, 0]
 
 # Legacy Reticle clients supplied neither collateral object. Once either key
 # appears, both verified objects must provide a valid evaluation data number.

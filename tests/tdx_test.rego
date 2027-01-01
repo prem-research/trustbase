@@ -76,3 +76,22 @@ test_malformed_collateral_is_denied if {
 	not allowed_with(collateral(20, "20"))
 	not allowed_with(collateral(20.5, 20))
 }
+
+# What @premai/reticle 0.6.2 sends today: no collateral and the old spelling.
+npm_062_body := object.union(
+	object.remove(quote_body, {"seamattributes"}),
+	{"seamsttributes": [0, 0, 0, 0, 0, 0, 0, 0]},
+)
+
+allowed_body(body) if {
+	quote_input := {"manifest": {"workload_id": "example", "podvm_version": "v0.3.21"}, "claims": body}
+	tdx.allow with input as quote_input with data.measurements as catalog
+}
+
+test_npm_062_quote_is_allowed if allowed_body(npm_062_body)
+
+test_seam_attributes_must_be_zero if {
+	not allowed_body(object.union(quote_body, {"seamattributes": [1, 0, 0, 0, 0, 0, 0, 0]}))
+	not allowed_body(object.union(npm_062_body, {"seamsttributes": [1, 0, 0, 0, 0, 0, 0, 0]}))
+	not allowed_body(object.remove(quote_body, {"seamattributes"}))
+}
